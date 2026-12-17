@@ -1,0 +1,38 @@
+[project]
+name = "aga"
+version = "0.1.0"
+description = "Genetics-driven druggable target prioritisation for androgenetic alopecia"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "boto3>=1.45.3",
+    "httpx>=0.29.0",
+    "polars>=2.2.0",
+    "pyarrow>=26.0.1",
+]
+
+[project.scripts]
+aga = "aga.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.17,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    # `liftover` is used only in tests, to cross-check our own chain-file liftover.
+    "liftover>=1.6.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["network: needs live network or S3 access (deselected by default)"]
+addopts = "-m 'not network' -q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

@@ -1,0 +1,233 @@
+# Decisions log
+
+Append-only record of methodological and engineering choices. Each entry says what was
+decided, why, what it assumes, and how it can mislead. Entries marked **[contestable]**
+are judgment calls a statistical geneticist might reasonably make differently.
+
+---
+
+## D001 — Environment: uv, not conda (2026-12-17)
+
+**Decision.** Python 3.12 managed by `uv`, with `uv.lock` committed.
+**Why.** The stack is pure Python wheels (Polars, PyArrow, boto3). conda's advantage is
+installing non-Python binaries (bcftools, PLINK, R); Milestone 1 uses none. `uv` gives a
+cross-platform lockfile with hashes and fast, exact re-creation.
+**Revisit when** Milestone 2 needs fine-mapping tools that ship as binaries or R
+packages. Those can run in a container without changing this environment.
+
+## D002 — Raw data in a private versioned S3 bucket (2026-12-17)
+
+**Decision.** Raw files go to S3 (versioning on, public access blocked), never to git
+and not to the laptop. Acquisition streams source to S3 while hashing. Files already on
+AWS (Pan-UK Biobank) are copied server-side. `manifest/manifest.lock.json` records URL,
+access date, version, sha256, size, licence and S3 key, and is committed.
+**Why.** The laptop has about 18 GB free; the raw set is larger. Versioning means a raw
+object cannot be silently overwritten.
+**Assumes.** The publisher's file does not change under a fixed URL. Where it can (HGNC
+is a rolling file), the manifest pins by date and checksum.
+**Can mislead.** A checksum proves we have the bytes we fetched, not that the publisher's
+file is correct.
+
+## D003 — Commercial-compatible licences only (2026-12-17)
+
+**Decision.** The project may become commercial, so sources restricted to
+non-commercial use are excluded: DrugBank (CC BY-NC), IEU OpenGWAS (non-commercial
+EULA), UCSC liftOver binary and chain files, 23andMe summary statistics. FinnGen is
+excluded as ambiguous ("not intended to serve as a basis for product development"), and
+its androgenic alopecia endpoint is female-only with about 300 cases in any case.
+**Known soft spot.** Yap 2018 summary statistics are under EBI Terms of Use, which
+neither prohibit nor explicitly grant commercial use. Owner has noted this and is not
+acting on it now. This is my reading of licence text, not legal advice.
+
+## D004 — Reuse Open Targets 26.12, pinned (2026-12-17)
+
+**Decision.** Milestone 1 reuses Open Targets Platform release 26.12 (CC0) for credible
+sets, locus-to-gene (L2G) scores and, later, colocalisation and tractability. We do not
+run our own fine-mapping in Milestone 1.
+**Why.** It is the fastest route to a credible list and avoids the largest source of
+error for a newcomer (LD reference mismatch in fine-mapping).
+**Assumes.** Open Targets' pipeline is correct for this trait.
+**Can mislead.**
+- Only the Jiang 2021 studies were fine-mapped from full statistics (SuSiE-inf with
+  out-of-sample LD). Everything else, including all of Yap 2018 and every chrX credible
+  set, is PICS built from published top hits: the weakest tier.
+- L2G is trained partly on known drug targets, so it favours well-studied genes.
+- Scores and credible-set IDs change between releases. Never mix releases; join on
+  (study, lead variant), not on stored credible-set IDs.
+**[contestable]** A geneticist with UK Biobank access would fine-map Yap directly with
+in-sample LD. We cannot (application-gated).
+
+## D005 — Milestone 1 has no independent replication cohort (2026-12-17)
+
+**Statement.** Every large dataset used here is the same roughly 200,000 UK Biobank
+men, self-reporting one of four pictures: Yap 2018, Jiang 2021, Pan-UK Biobank, Neale
+lab, Kichaev 2018, both exome studies (Backman 2021, Henne 2023), the Choi 2024 TWAS,
+and the UK Biobank fine-mapping behind the Ober-Reynolds scalp atlas gene list.
+No independent replication cohort is publicly available to a commercial project: the
+independent data (23andMe) is gated to academic and nonprofit use, and the other cohorts
+are small or have no deposited statistics.
+**Consequence.** An association in this project has been observed once, in one cohort,
+with one self-reported phenotype. Counting it several times because several files
+contain it would be an error; locus collapsing (D016) exists to prevent that.
+
+## D006 — Cross-dataset agreement is a parsing consistency check, nothing more (2026-12-17)
+
+**Decision.** Comparing Yap, Pan-UK Biobank, Jiang and Open Targets lead variants for
+matching position, alleles and direction is named and reported as a *parsing consistency
+check*. It tests our build conversion, allele orientation and sign conventions. It says
+nothing about whether an association is real.
+**Why.** Same men (D005). The owner corrected an earlier plan that called this
+"verification".
+**How it is compared.** Sign and rank of Z-scores only. Effect scales differ (Yap: 1-4
+score; Pan-UK Biobank: logistic one-pattern-versus-rest; Neale: linear on 0/1), and
+pattern 1 is the non-bald category so its sign is reversed.
+
+## D007 — Yap chrX effect sizes are stored as reported; no halving (2026-12-17)
+
+**Decision.** Apply no rescaling to Yap chrX `BETA`/`SE`. Flag them
+`effect_scale = "male_0_2_dosage"`. Assert the scale on the full file at normalization.
+**Background.** The Yap README and Methods say BOLT-LMM coded men 0/2 on chrX and
+"hence, the per-allele effect size is half the reported effect size". An earlier plan
+took that literally and halved. Verification showed that is wrong for our purposes:
+- Under 0/2 coding the reported beta is per dosage unit. A carrier man has dosage 2, so
+  carrier versus non-carrier differs by 2 x beta. Halving matches no coding of the data.
+- Standard errors identify the scale. For a quantitative trait,
+  `SE ~ sigma / sqrt(N * var(genotype))`. Solving for sigma on common SNPs gives 0.984
+  on autosomes (variance 2pq), and on non-PAR chrX 0.993 if variance is 4pq (0/2 coding)
+  but 0.702 if 2pq. In the pseudo-autosomal region, where men are truly diploid, 2pq
+  gives 0.995: an internal control in the same file.
+- So reported chrX betas are already on the convention that makes them comparable to
+  autosomal per-allele betas (hemizygous man treated like a homozygous woman).
+**Caveat.** This contradicts the literal wording of the authors' own README. It rests on
+arithmetic from their data. Only the authors can settle it definitively.
+**Mitigation.** Milestone 1 ranks by Z-score and gene-assignment evidence, never by
+effect size, so no result depends on this scale.
+**Also.** Pan-UK Biobank and Neale appear to use 0/2 coding too (from allele counts and
+standard errors), but neither documents it. Treated as unverified.
+
+## D008 — chrX is covered in Milestone 1 with lower-confidence evidence (2026-12-17)
+
+**Decision.** chrX is a first-class path. Evidence comes from Open Targets' PICS
+credible sets plus signals derived directly from Yap's raw chrX statistics by distance
+clumping. All chrX evidence is labelled lower-confidence. Our own chrX fine-mapping
+waits for Milestone 2.
+**Why.** The androgen receptor locus (Xq12) is the strongest signal and the main
+positive control, and chrX carries about 9% of SNP heritability. Open Targets has no
+fine-mapping from full statistics on chrX for this trait.
+**Can mislead.** Distance clumping without LD cannot separate independent signals from
+one signal's LD shadow. Around AR/EDA2R, LD is extreme: 21 of Yap's 26 chrX COJO SNPs
+sit between Xp11.21 and Xq12, and several have joint effects with flipped signs.
+
+## D009 — Regrowth evidence is its own axis (2026-12-17)
+
+**Decision.** Each gene gets two separately scored axes, presented side by side and
+never combined into one number:
+1. **Genetic axis:** does human genetics link this gene to who goes bald?
+2. **Regrowth axis:** is there evidence that changing this gene's activity changes hair
+   growth? Four tiers, strongest first:
+   - R1 human clinical (a drug or intervention changed hair count in people, in either
+     direction; human genetic conditions with excess or absent hair)
+   - R2 human follicle ex vivo (perturbation in cultured human follicles, dermal papilla
+     cells or organoids)
+   - R3 animal (knockout, overexpression or drug changing the hair cycle)
+   - R4 scalp single-cell localisation (expressed, or regulatory elements open, in
+     dermal papilla or follicle stem cells)
+**Why.** A GWAS answers "who goes bald". The project needs "what regrows hair". A gene
+with strong genetics and no regrowth evidence must be visibly different from one with
+both.
+**Can mislead.**
+- R4 only shows the gene is in the right cell. The scalp atlas has no androgenetic
+  alopecia donors, and its baldness gene list derives from UK Biobank fine-mapping, so
+  that list belongs on the genetic axis, not here.
+- R3: mouse hair cycles are synchronised and translate poorly to human scalp.
+- Literature curation is biased toward famous genes. Absence of regrowth evidence
+  usually means "not studied".
+**Every regrowth claim carries a citation and a verified identifier** (PMID, NCT
+number), per the identifier rule in CLAUDE.md.
+
+## D010 — ChEMBL in a separable layer (2026-12-17)
+
+**Decision.** ChEMBL-derived columns (CC BY-SA 3.0) live in their own tables, joined at
+report time, so the ranking can be distributed without them.
+**Why.** Share-alike attaches to redistributed adaptations. Internal use is unaffected.
+
+## D011 — Liftover with Ensembl chain files and our own implementation (2026-12-17)
+
+**Decision.** GRCh37 to GRCh38 conversion uses Ensembl's `GRCh37_to_GRCh38.chain.gz`
+with a small vectorised implementation in `aga.liftover`, cross-checked in tests against
+the independent `liftover` package and against variants with known positions in both
+builds.
+**Why.** UCSC's tool and chain files are non-commercial. A vectorised implementation
+handles 19 million rows quickly and keeps the logic inspectable.
+**Asserted.** Unmapped positions are counted and reported, never dropped silently.
+Positions that land on the reverse strand have their alleles complemented and are
+flagged. A position that maps to a different chromosome is rejected.
+**Can mislead.** Liftover moves coordinates; it does not check that the reference base
+is the same in both builds. See D012.
+**[contestable]** Many groups avoid liftover by re-calling against GRCh38 or using only
+harmonised files. Yap has no harmonised file.
+
+## D012 — Allele checks without a reference genome file (2026-12-17) [contestable]
+
+**Decision.** Milestone 1 does not download the 3 GB reference genomes to verify the
+reference base of every variant. Instead:
+- Yap alleles are checked against Pan-UK Biobank `ref`/`alt` at the same GRCh37
+  position (same genotype data underneath, and Pan-UK Biobank states its reference
+  allele).
+- After liftover, variants are checked against Open Targets' GRCh38 variant IDs for the
+  credible-set variants we actually use.
+**Why.** These check exactly the joins the pipeline depends on, at a fraction of the
+cost.
+**Risk.** A variant outside both reference sets is unchecked. Such variants are flagged
+`allele_check = "unchecked"` and are not used as evidence without it.
+**A geneticist would likely** run a full reference-base check. Revisit in Milestone 2.
+
+## D013 — Yap chrX indels with placeholder alleles are quarantined (2026-12-17)
+
+**Decision.** Yap rows whose alleles are the literal letters `Y`/`Z` (chrX indels) keep
+their statistics but get `allele_status = "placeholder"`. Real alleles are parsed from
+the variant ID; which is the effect allele is recorded as unknown. They can show a
+signal exists at a position but cannot contribute a direction.
+**Why.** Which placeholder means the insertion is undocumented. Two of these indels are
+among the strongest AR/EDA2R signals, so dropping them would hide real signal, and
+guessing would invent a direction.
+
+## D014 — P-values stored as -log10(p), computed from Z (2026-12-17)
+
+**Decision.** Every summary-statistics table stores `z = beta / se` and
+`neglog10_p` computed from `z` with a formula that is accurate in the far tail. Source
+p-value strings are kept only for audit.
+**Why.** Yap has p-values near 1e-1951, which become 0 as a 64-bit float.
+**Assumes.** A normal approximation for the test statistic, which is what BOLT-LMM's
+infinitesimal-model p-value uses. We use `P_BOLT_LMM_INF`'s model because `BETA`/`SE`
+belong to it.
+
+## D015 — Gene identifiers: unversioned Ensembl IDs on Ensembl 116 (2026-12-17)
+
+**Decision.** The canonical gene key is the unversioned Ensembl gene ID, validated
+against the Open Targets 26.12 target index (Ensembl 116) and HGNC. Symbols are display
+only.
+**Asserted.** One Ensembl ID per row; symbol-to-ID mappings that are one-to-many or
+many-to-one fail loudly and are resolved by an explicit, reviewed table.
+**Why it matters here.** Sources sit on different annotation vintages (GTEx v10 on
+GENCODE 39, GTEx v11 on 47, Open Targets on 50), and the scalp atlas gives symbols only.
+
+---
+
+## Planned (recorded now so they are not forgotten; detailed when implemented)
+
+- **D017 — Rank by confidence in the gene assignment, not by p-value or effect size.**
+  Drug-success studies (Minikel 2024) find success tracks causal-gene confidence, not
+  effect size. [contestable]
+- **D018 — A missing colocalisation is "no information", never evidence against.** We
+  have leg and suprapubic skin, not scalp, and eQTL studies systematically miss the kind
+  of genes GWAS hits sit near.
+- **D019 — Transparent tiers, not a learned score.** [contestable]
+- **D020 — Androgen-adjacent genes are labelled, not penalised.**
+
+---
+
+## Status
+
+- 2026-12-17: Research and identifier verification complete
+  (`docs/identifier-verification.md`). Step 2 (environment, skeleton, docs) complete.

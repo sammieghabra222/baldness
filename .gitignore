@@ -1,0 +1,17 @@
+# Raw and derived data never enter git. The manifest (manifest/) does.
+/data/
+*.parquet
+*.bgz
+*.gz
+*.zip
+*.tbi
+
+# Machine-local settings (bucket name lives here)
+/local.toml
+
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.DS_Store
