@@ -167,3 +167,88 @@ license = "CC0 1.0"
 # Open Targets colocalisation (~11 GB), target tractability, evidence tables,
 # clinical tables; ChEMBL 37; eQTL Catalogue r8 skin; GEO GSE212447; Ober-Reynolds
 # source data; Henne 2023 and Backman 2021 exome tables.
+
+# ---- Added 2026-12-18 for gene-level evidence, tractability and pharmacology ----
+
+[[source]]
+id = "opentargets_mouse_phenotype"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/mouse_phenotype/"
+version = "Open Targets Platform 26.12 (Ensembl 116)"
+license = "CC0 1.0"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_target_tractability"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/target_tractability/"
+version = "Open Targets Platform 26.12 (Ensembl 116)"
+license = "CC0 1.0"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_target_prioritisation"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/target_prioritisation/"
+version = "Open Targets Platform 26.12 (Ensembl 116)"
+license = "CC0 1.0"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_evidence_gene_burden"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/evidence_gene_burden/"
+version = "Open Targets Platform 26.12 (Ensembl 116)"
+license = "CC0 1.0"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_target_safety_event"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/target_safety_event/"
+version = "Open Targets Platform 26.12 (Ensembl 116)"
+license = "CC0 1.0"
+build = "GRCh38"
+
+# ChEMBL-derived tables: share-alike. Outputs built from these stay in the separable
+# layer data/evidence_chembl/ and are never merged into CC0 tables (decisions D010).
+
+[[source]]
+id = "opentargets_drug_molecule"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/drug_molecule/"
+version = "Open Targets Platform 26.12 (ChEMBL-derived)"
+license = "CC BY-SA 3.0 (ChEMBL-derived content; treated as share-alike, see D010)"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_drug_mechanism_of_action"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/drug_mechanism_of_action/"
+version = "Open Targets Platform 26.12 (ChEMBL-derived)"
+license = "CC BY-SA 3.0 (ChEMBL-derived content; treated as share-alike, see D010)"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_clinical_target"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/clinical_target/"
+version = "Open Targets Platform 26.12 (ChEMBL-derived)"
+license = "CC BY-SA 3.0 (ChEMBL-derived content; treated as share-alike, see D010)"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_clinical_indication"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/clinical_indication/"
+version = "Open Targets Platform 26.12 (ChEMBL-derived)"
+license = "CC BY-SA 3.0 (ChEMBL-derived content; treated as share-alike, see D010)"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_chemical_probe"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/chemical_probe/"
+version = "Open Targets Platform 26.12 (ChEMBL-derived)"
+license = "CC BY-SA 3.0 (ChEMBL-derived content; treated as share-alike, see D010)"
+build = "GRCh38"
