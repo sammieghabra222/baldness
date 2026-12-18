@@ -140,3 +140,31 @@ def test_clumping_refuses_unrankable_p_values():
     bad = pl.DataFrame({"chrom": ["1", "1"], "pos": [100, 200], "neglog10_p": [float("nan"), 50.0]})
     with pytest.raises(loci.LocusError, match="NaN"):
         loci.clump_by_distance(bad, 250)
+
+
+def test_weak_raw_only_locus_next_to_a_stronger_one_is_flagged_not_removed():
+    def sig(sid, source, pos, p):
+        return {
+            "signal_id": sid, "source": source, "study_id": "S", "chrom": "1", "lead_pos": pos,
+            "lead_variant_id": f"1_{pos}", "method": "m", "confidence": None, "neglog10_p": p,
+            "start": pos, "end": pos, "n_variants": 1,
+        }  # fmt: skip
+
+    rows = [
+        sig("strong", "yap_raw_clump", 1_000_000, 300.0),
+        sig("cs", "opentargets_credible_set", 1_010_000, None),
+        sig("shoulder", "yap_raw_clump", 1_400_000, 9.0),  # 400 kb from the strong lead
+        sig("alone", "yap_raw_clump", 5_000_000, 9.0),  # nothing near it
+        sig("stronger_neighbour", "yap_raw_clump", 9_000_000, 50.0),  # raw-only but the stronger
+        sig("weaker_neighbour", "yap_raw_clump", 9_300_000, 20.0),
+    ]
+    signals = pl.DataFrame(rows, schema=loci.SIGNAL_SCHEMA)
+    assigned, out = loci.collapse(signals, 250)
+    flagged = loci.flag_shoulders(assigned, out)
+    assert flagged.height == out.height == 5  # nothing dropped or merged
+    by_lead = {r["lead_min"]: r for r in flagged.iter_rows(named=True)}
+    assert by_lead[1_400_000]["shoulder_of"] == by_lead[1_000_000]["locus_id"]
+    assert by_lead[1_000_000]["raw_only"] is False and by_lead[1_000_000]["shoulder_of"] is None
+    assert by_lead[5_000_000]["raw_only"] is True and by_lead[5_000_000]["shoulder_of"] is None
+    assert by_lead[9_000_000]["shoulder_of"] is None
+    assert by_lead[9_300_000]["shoulder_of"] == by_lead[9_000_000]["locus_id"]

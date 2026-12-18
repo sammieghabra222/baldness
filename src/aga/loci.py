@@ -222,6 +222,43 @@ def collapse(
     return out, loci
 
 
+SHOULDER_KB = 500
+
+
+def flag_shoulders(
+    signals: pl.DataFrame, loci: pl.DataFrame, kb: int = SHOULDER_KB
+) -> pl.DataFrame:
+    """Mark loci that are probably the edge of a stronger neighbouring association.
+
+    A locus made only of raw clumps is flagged when one of its clumps lies within
+    ``kb`` of a *stronger* raw clump belonging to a different locus. Distance clumping
+    manufactures such loci: a strong lead absorbs 250 kb either side, and significant
+    variants just beyond become a new clump that links to nothing.
+
+    Adds ``raw_only`` and ``shoulder_of`` (the locus_id of the strongest such
+    neighbour, else null). Nothing is deleted or merged: a flagged locus stays in the
+    table and can be un-flagged by better evidence (LD, conditional analysis). This is
+    a distance heuristic, not a test. A real second signal 400 kb from a stronger one
+    is flagged too.
+    """
+    raw_only = loci.select("locus_id", (pl.col("sources") == ["yap_raw_clump"]).alias("raw_only"))
+    raw = signals.filter(pl.col("source") == "yap_raw_clump").select(
+        "locus_id", "chrom", "lead_pos", "neglog10_p"
+    )
+    candidates = raw.join(raw_only.filter("raw_only"), on="locus_id", how="semi")
+    pairs = candidates.join(raw, on="chrom", suffix="_nb").filter(
+        (pl.col("locus_id") != pl.col("locus_id_nb"))
+        & ((pl.col("lead_pos") - pl.col("lead_pos_nb")).abs() <= kb * 1000)
+        & (pl.col("neglog10_p_nb") > pl.col("neglog10_p"))
+    )
+    best = (
+        pairs.sort("neglog10_p_nb", "locus_id_nb", descending=[True, False])
+        .group_by("locus_id", maintain_order=True)
+        .agg(pl.col("locus_id_nb").first().alias("shoulder_of"))
+    )
+    return loci.join(raw_only, on="locus_id").join(best, on="locus_id", how="left")
+
+
 def summarize(signals: pl.DataFrame, loci: pl.DataFrame) -> dict:
     spans = loci["lead_span"]
     per_study = (
@@ -253,7 +290,16 @@ def run(window_kb: int | None = None, *, log=print) -> None:
     out_dir = config.LOCI_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
     assigned, loci = collapse(signals, window_kb, shared)
+    loci = flag_shoulders(assigned, loci)
     report = {"window_kb": window_kb, **summarize(assigned, loci)}
+    flagged = loci.filter(pl.col("shoulder_of").is_not_null())
+    report["raw_only_loci"] = int(loci["raw_only"].sum())
+    report["raw_only_loci_flagged_as_shoulders"] = flagged.height
+    report["raw_only_loci_isolated"] = report["raw_only_loci"] - flagged.height
+    report["loci_not_flagged"] = loci.height - flagged.height
+    report["loci_not_flagged_on_chrom_x"] = loci.filter(
+        pl.col("shoulder_of").is_null() & (pl.col("chrom") == "X")
+    ).height
     report["links_from_shared_variants"] = int(loci["_links_from_sharing"][0])
     report["sensitivity_to_window_kb"] = {}
     # Only the linking window varies here; raw clumps are always built at 250 kb.

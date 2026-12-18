@@ -281,9 +281,22 @@ Known and not yet fixed: acquisition trusts one directory listing for the file c
 does not notice an edited URL for an already-fetched file, and resumes a partial
 download on size alone when the server sends no ETag.
 
-**Not yet active.** Linking signals that share credible-set variants (which would
-catch the same association reported with leads further than 250 kb apart) is
-implemented and tested but needs the credible-set member table, still downloading.
+**Update 2026-12-18: shared-variant linking on, shoulders flagged.** With all 20
+credible-set member files acquired (46,525 member rows for our 1,548 sets; every set
+has members and contains its own lead), signals that share a credible-set variant are
+also linked. This adds only 3 links: 578 -> 575 loci. One of them extends the
+chromosome 17 locus to 1.81 Mb (17q21.31, a known inversion region where variants stay
+correlated over more than a megabase), so there are now five loci with leads spanning
+over 1 Mb.
+
+Owner was offered three options for the raw-clump fragmentation; proceeding with
+"keep the rule, flag shoulders" pending objection. A raw-only locus within 500 kb of a
+stronger raw clump in another locus gets `shoulder_of = <that locus>`. Nothing is
+deleted or merged. Result: 122 of 164 raw-only loci flagged, 42 isolated; 453 loci
+not flagged (19 on chrX). In the chrX 62-70 Mb block, 12 of 18 loci are flagged.
+The flag is a distance heuristic and will also catch a genuine second signal that
+happens to sit near a stronger one; it marks "do not count separately without more
+evidence", not "false".
 
 ## D017a — All data lives in S3; this computer holds only a cache (2026-12-18)
 
@@ -326,3 +339,8 @@ afterwards and the manifest it produced is copied back.
 - 2026-12-17: Step 5 (locus collapsing) run with distance linking only: 2,184 signals
   -> 578 loci. See D016 for what that number does and does not mean. Stopped here for
   owner review.
+- 2026-12-18: Step 3 complete: every declared source is in S3 and the manifest (D017a).
+  Jiang confirmed autosomes-only on the full files (11,831,804 rows each). Step 5
+  re-run with shared-variant linking and shoulder flags: 575 loci, 453 not flagged.
+  Still running: Pan-UKB normalization, then the allele check (D012) and the parsing
+  consistency check (D006).

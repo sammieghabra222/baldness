@@ -316,11 +316,10 @@ def _check_jiang(source_id: str):
                 io.BytesIO(chunk),
                 separator="\t",
                 has_header=False,
-                columns=[chrom_col],
-                new_columns=["chrom"],
-                schema_overrides=[pl.String] * len(header),
+                new_columns=header,
+                schema_overrides=dict.fromkeys(header, pl.String),
                 quote_char=None,
-            )
+            ).select(pl.col(header[chrom_col]).alias("chrom"))
             for chrom, n in df.group_by("chrom").len().iter_rows():
                 counts[chrom] = counts.get(chrom, 0) + n
         reader.verify()
