@@ -344,3 +344,14 @@ afterwards and the manifest it produced is copied back.
   re-run with shared-variant linking and shoulder flags: 575 loci, 453 not flagged.
   Still running: Pan-UKB normalization, then the allele check (D012) and the parsing
   consistency check (D006).
+- 2026-12-18: Step 4 complete. All four Pan-UKB tables normalized (23,822,482 rows
+  each; 520 mirrored insertion/deletion rows per table kept out of joins). Parsing
+  consistency check (D006) and allele check (D012) passed for all four patterns:
+  on autosomes 14,520,080 of 18,036,864 Yap variants have alleles confirmed against
+  Pan-UKB (80.5%), 17,811 conflict (0.10%), 3,498,973 unchecked (3,113,956 of them
+  rarer than 0.1%; 7 genome-wide significant). On chrX 462,689 confirmed (48.1%),
+  595 conflict, 499,356 unchecked (372,246 rare; 817 genome-wide significant, which
+  therefore rest on Yap alone). Allele frequency agreement 100% (autosomes) and 99.85%
+  (chrX); sign agreement where both are significant 100% and 99.98%, with pattern 1
+  reversed as predicted. None of this is replication (D005). Derived tables mirrored
+  to S3.
