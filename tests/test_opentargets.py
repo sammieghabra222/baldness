@@ -253,3 +253,49 @@ def test_study_with_missing_type_is_not_assumed_to_be_gwas():
     rows = [*STUDIES, study_row("Q", ["EFO_0007825"], study_type=None)]
     with pytest.raises(OpenTargetsFormatError, match="non-GWAS"):
         ot.select_studies(study_frame(rows))
+
+
+def member_frame(rows):
+    schema = {
+        "credibleSetId": pl.String, "variantId": pl.String, "posteriorProbability": pl.Float32,
+        "r2Overall": pl.Float32, "pValueMantissa": pl.Float32, "pValueExponent": pl.Int32,
+        "reportedBeta": pl.Float64, "reportedStandardError": pl.Float64,
+    }  # fmt: skip
+    full = [
+        {"credibleSetId": c, "variantId": v, "posteriorProbability": pip, "r2Overall": None,
+         "pValueMantissa": m, "pValueExponent": e, "reportedBeta": None,
+         "reportedStandardError": None}
+        for c, v, pip, m, e in rows
+    ]  # fmt: skip
+    return pl.DataFrame(full, schema=schema)
+
+
+def our_sets():
+    return ot.select_credible_sets(cs_frame(), ["GCST007020", "GCST90043619"])
+
+
+def test_member_variants_are_parsed_with_log_space_p_values():
+    members = member_frame(
+        [("a", "X_67450724_C_A", 0.9, 1.5, -1951), ("a", "X_67450001_G_GTT", 0.1, None, None)]
+    )
+    out = ot.select_credible_set_variants(members, our_sets())
+    assert out["pos"].to_list() == [67450001, 67450724]
+    assert set(out["chrom"]) == {"X"}
+    p = out.filter(pl.col("pos") == 67450724)["neglog10_p"][0]
+    assert p == pytest.approx(1951 - 0.17609, abs=1e-4)  # far below what a float p can hold
+    assert out.filter(pl.col("pos") == 67450001)["neglog10_p"][0] is None
+
+
+@pytest.mark.parametrize(
+    ("rows", "match"),
+    [
+        ([("a", "X_bad_C_A", 0.5, None, None)], "unreadable"),
+        ([("a", "X_5_C_A", 0.5, None, None), ("a", "X_5_C_A", 0.5, None, None)], "twice"),
+        ([("a", "X_5_C_A", 1.5, None, None)], "outside"),
+        ([("zz", "X_5_C_A", 0.5, None, None)], "not ours"),
+        ([("a", "2_5_C_A", 0.5, None, None)], "different chromosome"),
+    ],
+)
+def test_malformed_member_variants_fail(rows, match):
+    with pytest.raises(OpenTargetsFormatError, match=match):
+        ot.select_credible_set_variants(member_frame(rows), our_sets())

@@ -446,9 +446,66 @@ def normalize_opentargets(lock: dict[str, LockEntry], *, force: bool = False, lo
     return report
 
 
+def normalize_opentargets_variants(
+    lock: dict[str, LockEntry], *, force: bool = False, log=print
+) -> dict:
+    """Member variants of our credible sets, from the 20-file credible_set_variant table."""
+    out_dir = config.NORMALIZED_DIR / "opentargets_variants"
+    cs_path = config.NORMALIZED_DIR / "opentargets" / "credible_sets.parquet"
+    if not cs_path.exists():
+        raise NormalizationError("build the `opentargets` table first")
+    inputs = entries_for("opentargets_credible_set_variant", lock)
+    key = _cache_key(inputs, _code_fingerprint(opentargets, sys.modules[__name__]))
+    key["credible_sets_sha256"] = hashlib.sha256(cs_path.read_bytes()).hexdigest()
+    if not force and _is_cached(out_dir, key):
+        log("cached opentargets_variants")
+        return json.loads((out_dir / "_SUCCESS.json").read_text())["report"]
+    cs = pl.read_parquet(cs_path)
+    ours = cs["credible_set_id"].to_list()
+    _fresh_dir(out_dir)
+    kept, rows_scanned = [], 0
+    for entry in inputs:  # each file is held in memory once, filtered, and dropped
+        raw = pl.read_parquet(
+            io.BytesIO(read_raw_bytes(entry)), columns=list(opentargets.VARIANT_COLUMNS)
+        )
+        rows_scanned += raw.height
+        kept.append(raw.filter(pl.col("credibleSetId").is_in(ours)))
+        log(f"  {entry.filename}: {raw.height:,} rows, {kept[-1].height:,} ours", flush=True)
+        del raw
+    members = opentargets.select_credible_set_variants(pl.concat(kept), cs)
+    per_set = members.group_by("credible_set_id").len()
+    empty = cs.join(per_set, on="credible_set_id", how="anti")
+    lead_in_set = cs.join(
+        members.select("credible_set_id", pl.col("variant_id").alias("lead_variant_id")),
+        on=["credible_set_id", "lead_variant_id"],
+        how="semi",
+    ).height
+    if empty.height:
+        raise NormalizationError(
+            f"{empty.height} credible sets have no member variants: files missing or wrong release"
+        )
+    members.write_parquet(out_dir / "credible_set_variants.parquet", compression="zstd")
+    sizes = per_set["len"]
+    report = {
+        "files": len(inputs),
+        "rows_scanned": rows_scanned,
+        "member_rows_kept": members.height,
+        "credible_sets_with_members": per_set.height,
+        "credible_sets_whose_lead_is_a_member": lead_in_set,
+        "variants_per_set_median": float(sizes.median()),
+        "variants_per_set_max": int(sizes.max()),
+        "single_variant_sets": int((sizes == 1).sum()),
+        "rows_with_posterior_probability": members["posterior_probability"].is_not_null().sum(),
+        "rows_with_p_value": members["neglog10_p"].is_not_null().sum(),
+    }
+    _finish(out_dir, key, report)
+    return report
+
+
 TABLES: dict[str, Callable[..., dict]] = {
     "genes": normalize_genes,
     "opentargets": normalize_opentargets,
+    "opentargets_variants": normalize_opentargets_variants,
     "yap2018": normalize_yap,
     **{panukb.study_label(k): _normalize_panukb(k) for k in (4, 1, 2, 3)},
     "check_jiang2021_pattern1_raw": _check_jiang("jiang2021_pattern1_raw"),

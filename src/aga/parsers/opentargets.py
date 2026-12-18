@@ -239,6 +239,55 @@ def rank_l2g(l2g: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def select_credible_set_variants(csv: pl.DataFrame, credible_set_ids: list[str]) -> pl.DataFrame:
-    """Member variants of the given credible sets (id column name asserted by caller)."""
-    return csv.filter(pl.col("credibleSetId").is_in(credible_set_ids))
+VARIANT_COLUMNS = (
+    "credibleSetId",
+    "variantId",
+    "posteriorProbability",
+    "r2Overall",
+    "pValueMantissa",
+    "pValueExponent",
+    "reportedBeta",
+    "reportedStandardError",
+)
+
+
+def select_credible_set_variants(members: pl.DataFrame, cs: pl.DataFrame) -> pl.DataFrame:
+    """Member variants of our credible sets, on canonical conventions.
+
+    ``members`` holds rows already filtered to our credible-set ids (possibly from many
+    files); ``cs`` is the normalized credible-set table. A credible set's members are
+    the variants that together carry (usually) 95% of the probability of containing
+    the causal variant. For PICS sets the members are an LD-based guess around a lead
+    variant, not a statistical fine-mapping of the study's own data.
+    """
+    parts = pl.col("variantId").str.splitn("_", 3)
+    out = members.with_columns(parts.struct.field("field_0").alias("_chrom")).select(
+        pl.col("credibleSetId").alias("credible_set_id"),
+        pl.col("variantId").alias("variant_id"),
+        normalize_chrom_expr("_chrom").alias("chrom"),
+        parts.struct.field("field_1").cast(pl.Int64, strict=False).alias("pos"),
+        pl.col("posteriorProbability").cast(pl.Float64).alias("posterior_probability"),
+        pl.col("r2Overall").cast(pl.Float64).alias("r2_with_lead"),
+        # p = mantissa * 10^exponent, kept in log space (it underflows otherwise)
+        (-(pl.col("pValueMantissa").cast(pl.Float64).log10() + pl.col("pValueExponent"))).alias(
+            "neglog10_p"
+        ),
+        pl.col("reportedBeta").alias("beta"),
+        pl.col("reportedStandardError").alias("se"),
+    )
+    if out.filter(pl.col("chrom").is_null() | pl.col("pos").is_null() | (pl.col("pos") < 1)).height:
+        raise OpenTargetsFormatError("credible-set member with an unreadable variant id")
+    if out.filter(pl.struct("credible_set_id", "variant_id").is_duplicated()).height:
+        raise OpenTargetsFormatError("a variant is listed twice in one credible set")
+    pip = out["posterior_probability"].drop_nulls()
+    if pip.len() and (pip.min() < 0 or pip.max() > 1 + 1e-6):
+        raise OpenTargetsFormatError("posterior probabilities outside [0, 1]")
+    unknown = out.join(cs.select("credible_set_id"), on="credible_set_id", how="anti")
+    if unknown.height:
+        raise OpenTargetsFormatError(f"{unknown.height} member rows for credible sets not ours")
+    wrong_chrom = out.join(
+        cs.select("credible_set_id", pl.col("chrom").alias("set_chrom")), on="credible_set_id"
+    ).filter(pl.col("chrom") != pl.col("set_chrom"))
+    if wrong_chrom.height:
+        raise OpenTargetsFormatError(f"{wrong_chrom.height} members on a different chromosome")
+    return out.sort("credible_set_id", "pos", "variant_id")
