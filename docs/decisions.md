@@ -285,6 +285,16 @@ download on size alone when the server sends no ETag.
 catch the same association reported with leads further than 250 kb apart) is
 implemented and tested but needs the credible-set member table, still downloading.
 
+## D017a — All data lives in S3; this computer holds only a cache (2026-12-18)
+
+Owner decision. Raw files stream from the source straight into S3 in 32 MB pieces held
+in memory; nothing from them is written to local disk, and checksums are computed by
+reading the object back from S3 (so the manifest describes what S3 holds). Derived
+tables are built locally for speed and copied to `derived/` in the same bucket after
+every `aga normalize` / `aga loci` (`aga pull` restores them). Large downloads may be
+run from a temporary cloud machine with access to this one bucket; it is deleted
+afterwards and the manifest it produced is copied back.
+
 ## Planned (recorded now so they are not forgotten; detailed when implemented)
 
 - **D017 — Rank by confidence in the gene assignment, not by p-value or effect size.**

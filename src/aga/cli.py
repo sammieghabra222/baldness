@@ -20,6 +20,13 @@ def main() -> None:
     p = sub.add_parser("loci", help="collapse association signals into loci")
     p.add_argument("--window-kb", type=int, default=None)
 
+    for stage in ("normalize", "loci"):
+        sub.choices[stage].add_argument(
+            "--no-mirror", action="store_true", help="do not copy the outputs to S3"
+        )
+    sub.add_parser("push", help="copy derived tables to S3 (done automatically after stages)")
+    sub.add_parser("pull", help="restore derived tables from S3 into the local cache")
+
     args = parser.parse_args()
     if args.stage == "acquire":
         from aga.acquire import acquire
@@ -33,3 +40,11 @@ def main() -> None:
         from aga.loci import run
 
         run(window_kb=args.window_kb)
+    elif args.stage == "pull":
+        from aga.mirror import pull
+
+        pull()
+    if args.stage == "push" or (args.stage in ("normalize", "loci") and not args.no_mirror):
+        from aga.mirror import push
+
+        push()
