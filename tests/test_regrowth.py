@@ -431,3 +431,335 @@ def test_l2g_overlap_is_a_count_not_a_score(tmp_path, genes):
     assert o["in_both_by_best_tier"] == {"R1": 1, "R2": 0, "R3": 0, "R4": 0}
     assert o["n_genes_with_l2g_and_no_counted_regrowth_evidence"] == 2
     assert not any("l2g" in c for c in built["genes"].columns)
+
+
+# ------------------------------------------- review fixes: outcomes, negatives, labels
+
+NOT_POSTED = "clinical_trial_aga_results_not_posted"
+
+
+def test_every_evidence_kind_is_registered_and_unknown_kinds_fail(tmp_path, genes):
+    rules = rg.EVIDENCE_KIND_RULES
+    assert [k for k, r in rules.items() if not r.carries_outcome] == [NOT_POSTED]
+    assert sorted(k for k, r in rules.items() if r.negative) == [
+        "balding_vs_nonbalding_expression_not_supported",
+        "clinical_trial_aga_mixed_endpoints",
+        "clinical_trial_failed",
+        "drug_switch_argues_against_target",
+        "organ_culture_hypothesis_not_supported",
+    ]
+    # A kind nobody classified must stop the build, not be counted by default.
+    path = write(tmp_path / "r1_x.verified.jsonl", [row(evidence_kind="trial_planned")])
+    with pytest.raises(rg.RegrowthFormatError, match=r":1: evidence_kind.*EVIDENCE_KIND_RULES"):
+        rg.load_jsonl(path, verified=True)
+    with pytest.raises(rg.RegrowthFormatError, match="EVIDENCE_KIND_RULES"):
+        rg.build_mouse_evidence(mouse_table([{"evidence_kind": "mouse_rumour"}]), genes)
+
+
+def test_kind_without_outcome_is_kept_but_never_counted(tmp_path, genes):
+    """A registered trial with no results must not put a gene in the top tier."""
+    write(
+        tmp_path / "r1_a.verified.jsonl",
+        [
+            # AAA: only a registered trial. BBB: the same plus a real R1 result.
+            row("AAA", finding="registered", evidence_kind=NOT_POSTED, direction="unclear"),
+            row("BBB", finding="registered", evidence_kind=NOT_POSTED, direction="unclear"),
+            row("BBB", finding="worked"),
+            # CCC: not-posted row that also failed verification keeps the verifier's reason.
+            row(
+                "CCC",
+                finding="registered",
+                evidence_kind=NOT_POSTED,
+                direction="unclear",
+                verification="unsupported",
+            ),
+        ],
+    )
+    write(
+        tmp_path / "r4_b.verified.jsonl",
+        [
+            row(
+                "AAA",
+                tier="R4",
+                evidence_kind="scalp_single_cell_expression",
+                direction="expressed_in_follicle",
+                context="normal_hair_biology",
+            )
+        ],
+    )
+    l2g = pl.DataFrame({"gene_id": ["ENSG00000000001"], "l2g_score": [0.9]})
+    built = rg.build(tmp_path, mouse_table([{}]), genes, l2g)
+    ev = {r["evidence_id"]: r for r in built["evidence"].iter_rows(named=True)}
+    assert ev["lit:r1_a:1"]["counted"] is False
+    assert ev["lit:r1_a:1"]["not_counted_reason"] == rg.NO_OUTCOME_REASON
+    assert ev["lit:r1_a:1"]["verification"] == "confirmed"
+    assert ev["lit:r1_a:3"]["counted"] is True
+    assert "does not support" in ev["lit:r1_a:4"]["not_counted_reason"]
+
+    g = {r["symbol"]: r for r in built["genes"].iter_rows(named=True)}
+    assert (g["AAA"]["n_r1"], g["AAA"]["n_r4"], g["AAA"]["n_counted"]) == (0, 1, 1)
+    assert g["AAA"]["best_tier"] == "R4"
+    assert g["AAA"]["best_literature_tier"] == "R4"
+    # The only androgenetic alopecia row was the uncounted one.
+    assert g["AAA"]["has_aga_context"] is False
+    assert (g["AAA"]["n_not_counted"], g["AAA"]["n_no_outcome_items"]) == (1, 1)
+    assert g["AAA"]["regrowth_summary"].endswith(
+        "1 further item on file not counted (1 of them a source that records no outcome, "
+        "such as a registered trial without results)."
+    )
+    assert (g["BBB"]["n_r1"], g["BBB"]["best_tier"], g["BBB"]["n_no_outcome_items"]) == (1, "R1", 1)
+    assert g["CCC"]["best_tier"] is None
+    assert g["CCC"]["n_no_outcome_items"] == 0
+    assert "records no outcome" in g["CCC"]["regrowth_summary"]
+
+    s = built["report"]["summary"]
+    assert s["n_rows_no_outcome"] == 2
+    assert s["genes_with_no_outcome_item"] == ["AAA", "BBB"]
+    assert s["genes_best_tier_lowered_by_no_outcome_rule"] == [
+        {"symbol": "AAA", "best_tier": "R4", "best_tier_if_no_outcome_rows_counted": "R1"}
+    ]
+    assert s["rows_not_counted_by_reason"][rg.NO_OUTCOME_REASON] == 2
+    assert s["counted_rows_by_tier"]["R1"] == 1
+    kinds = {k["evidence_kind"]: k for k in s["evidence_kinds"]}
+    assert kinds[NOT_POSTED] == {
+        "evidence_kind": NOT_POSTED,
+        "carries_outcome": False,
+        "is_negative_kind": False,
+        "rows": 3,
+        "counted_rows": 0,
+    }
+    assert s["l2g_overlap"]["in_both_by_best_tier"] == {"R1": 0, "R2": 0, "R3": 0, "R4": 1}
+
+
+def test_kind_without_outcome_cannot_claim_a_direction(tmp_path):
+    path = write(
+        tmp_path / "r1_x.verified.jsonl",
+        [row(evidence_kind=NOT_POSTED, direction="inhibition_promotes_growth")],
+    )
+    with pytest.raises(rg.RegrowthFormatError, match=r":1: .*records no outcome"):
+        rg.load_jsonl(path, verified=True)
+
+
+def test_evidence_validation_rejects_a_counted_no_outcome_row(tmp_path, genes):
+    write(
+        tmp_path / "r1_a.verified.jsonl",
+        [row("AAA", evidence_kind=NOT_POSTED, direction="unclear")],
+    )
+    ev = rg.build(tmp_path, mouse_table([{}]), genes)["evidence"]
+    forged = ev.with_columns(
+        pl.lit(True).alias("counted"), pl.lit(None, dtype=pl.String).alias("not_counted_reason")
+    )
+    with pytest.raises(rg.RegrowthFormatError, match="records no outcome"):
+        rg.validate_evidence(forged, genes)
+
+
+def test_negative_result_comes_from_labels_not_text(tmp_path, genes):
+    write(
+        tmp_path / "r1_a.verified.jsonl",
+        [
+            # Negative by kind although the direction is not no_effect.
+            row("AAA", evidence_kind="clinical_trial_aga_mixed_endpoints", direction="unclear"),
+            row(
+                "BBB",
+                finding="f1",
+                evidence_kind="drug_switch_argues_against_target",
+                direction="unclear",
+            ),
+            row("BBB", finding="f2", direction="no_effect"),
+            # The word "failed" in prose does not make a row negative.
+            row("CCC", finding="A trial that others said failed; this one worked."),
+        ],
+    )
+    built = rg.build(tmp_path, mouse_table([{}]), genes)
+    ev = dict(zip(built["evidence"]["evidence_id"], built["evidence"]["is_negative_result"]))
+    assert ev == {
+        "lit:r1_a:1": True,
+        "lit:r1_a:2": True,
+        "lit:r1_a:3": True,
+        "lit:r1_a:4": False,
+        "mouse:ENSG00000000006:MP:0000414": False,
+    }
+    g = {r["symbol"]: r for r in built["genes"].iter_rows(named=True)}
+    assert (g["AAA"]["has_negative_result"], g["AAA"]["n_negative_results"]) == (True, 1)
+    assert (g["BBB"]["has_negative_result"], g["BBB"]["n_negative_results"]) == (True, 2)
+    assert (g["CCC"]["has_negative_result"], g["CCC"]["n_negative_results"]) == (False, 0)
+    assert "includes a negative or failed result" in g["AAA"]["regrowth_summary"]
+    s = built["report"]["summary"]
+    assert s["genes_negative_result"] == ["AAA", "BBB"]
+    assert s["n_counted_rows_negative"] == 3
+    assert s["genes_best_tier_only_negative_rows"] == [
+        {"symbol": "AAA", "best_tier": "R1"},
+        {"symbol": "BBB", "best_tier": "R1"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        {"finding": "NEGATIVE: the comparison did not support the gene."},
+        {"curator_note": "Negative result. Small n."},
+        {"curator_note": "EFFECTIVELY NEGATIVE for the hypothesis in human tissue."},
+    ],
+)
+def test_build_fails_when_text_says_negative_but_labels_do_not(tmp_path, genes, text):
+    labels = {
+        "tier": "R4",
+        "evidence_kind": "balding_vs_nonbalding_expression",
+        "direction": "expressed_in_follicle",
+    }
+    write(tmp_path / "r4_a.verified.jsonl", [row(), row("BBB", **labels, **text)])
+    with pytest.raises(
+        rg.RegrowthFormatError, match=r"r4_a\.verified\.jsonl:2: .*opens with NEGATIVE"
+    ):
+        rg.build(tmp_path, mouse_table([{}]), genes)
+    # Labelled negative, the same text passes; so does an uncounted row.
+    fixed = labels | {"direction": "no_effect"}
+    write(tmp_path / "r4_a.verified.jsonl", [row(), row("BBB", **fixed, **text)])
+    rg.build(tmp_path, mouse_table([{}]), genes)
+    write(
+        tmp_path / "r4_a.verified.jsonl",
+        [row(), row("BBB", **labels, **text, verification="unsupported")],
+    )
+    rg.build(tmp_path, mouse_table([{}]), genes)
+
+
+def test_negative_opening_matches_only_the_start():
+    assert rg.opens_with_negative("NEGATIVE trial.")
+    assert rg.opens_with_negative("Effectively negative for the hypothesis")
+    assert not rg.opens_with_negative("A negative-for-growth result for inhibition")
+    assert not rg.opens_with_negative("The mesenchyme was negative.")
+    assert not rg.opens_with_negative(None)
+
+
+def test_review_correction_is_optional_verified_only_and_carried(tmp_path, genes):
+    write(
+        tmp_path / "r1_a.verified.jsonl",
+        [row("AAA", review_correction="direction a -> b: reason, 2026-12-18"), row("BBB")],
+    )
+    ev = rg.build(tmp_path, mouse_table([{}]), genes)["evidence"]
+    got = dict(zip(ev["evidence_id"], ev["review_correction"]))
+    assert got["lit:r1_a:1"] == "direction a -> b: reason, 2026-12-18"
+    assert got["lit:r1_a:2"] is None
+
+    with pytest.raises(rg.RegrowthFormatError, match="review_correction"):
+        rg.load_jsonl(
+            write(tmp_path / "x.jsonl", [row(review_correction="")]),
+            verified=True,
+        )
+    with pytest.raises(rg.RegrowthFormatError, match="carries verification"):
+        rg.load_jsonl(
+            write(tmp_path / "y.jsonl", [unverified(row()) | {"review_correction": "x"}]),
+            verified=False,
+        )
+
+
+# ------------------------------------------------- the real curation files, as corrected
+
+
+@pytest.fixture(scope="module")
+def curated():
+    rows, _ = rg.load_curation(rg.CURATION_DIR)
+    return {(r["source_file"].split(".")[0], r["source_line"]): r for r in rows}
+
+
+def test_real_curation_rows_have_the_reviewed_labels(curated):
+    expected = {
+        # mixed endpoints: one hair endpoint met, another missed
+        ("r1_clinical", 15): ("AR", "clinical_trial_aga_mixed_endpoints", "unclear"),
+        ("r1_clinical", 16): ("NR3C2", "clinical_trial_aga_mixed_endpoints", "unclear"),
+        ("r1_clinical", 29): (
+            "ABCC9",
+            "clinical_trial_aga_mixed_endpoints",
+            "activation_promotes_growth",
+        ),
+        ("r1_clinical", 30): (
+            "KCNJ8",
+            "clinical_trial_aga_mixed_endpoints",
+            "activation_promotes_growth",
+        ),
+        ("r1_clinical", 60): ("PPP3CA", "drug_switch_argues_against_target", "unclear"),
+        ("r2_follicle_ex_vivo", 66): ("MPC1", "organ_culture_hypothesis_not_supported", "unclear"),
+        ("r4_scalp_expression", 37): (
+            "EDA2R",
+            "balding_vs_nonbalding_expression_not_supported",
+            "no_effect",
+        ),
+        # directions that described an experiment that was not done
+        ("r2_follicle_ex_vivo", 65): (
+            "TAS2R4",
+            "organ_culture_perturbation",
+            "gain_of_function_causes_hair_loss",
+        ),
+        ("r3_animal_pharmacology", 6): (
+            "LDHA",
+            "mouse_genetic",
+            "loss_of_function_causes_hair_loss",
+        ),
+        ("r3_animal_pharmacology", 9): ("PTGDS", "mouse_pharmacology", "unclear"),
+        ("r3_animal_pharmacology", 50): (
+            "IL6",
+            "mouse_pharmacology",
+            "gain_of_function_causes_hair_loss",
+        ),
+    }
+    for key, want in expected.items():
+        r = curated[key]
+        assert (r["gene_symbol"], r["evidence_kind"], r["direction"]) == want, key
+        assert r["review_correction"].endswith(", 2026-12-18"), key
+    for key in expected:
+        if key not in {
+            ("r2_follicle_ex_vivo", 65),
+            ("r3_animal_pharmacology", 6),
+            ("r3_animal_pharmacology", 9),
+            ("r3_animal_pharmacology", 50),
+        }:
+            r = curated[key]
+            assert rg.is_negative_result(r["direction"], r["evidence_kind"]), key
+
+
+def test_real_curation_registered_trials_are_not_counted(curated):
+    not_posted = {k: r for k, r in curated.items() if r["evidence_kind"] == NOT_POSTED}
+    assert sorted(not_posted) == [("r1_clinical", n) for n in (19, 20, 21, 22, 23, 50)]
+    for r in not_posted.values():
+        assert rg.not_counted_reason(r["verification"], r["evidence_kind"]) == rg.NO_OUTCOME_REASON
+
+
+def test_real_curation_text_and_labels_agree_on_negative(curated):
+    for key, r in curated.items():
+        if rg.opens_with_negative(r["finding"]) or rg.opens_with_negative(r["curator_note"]):
+            assert rg.is_negative_result(r["direction"], r["evidence_kind"]), key
+
+
+def test_real_curation_minoxidil_rows_state_the_target_disagreement(curated):
+    """The curation says KCNJ8, the drug table KCNJ11: every minoxidil row must say so."""
+    minoxidil = {
+        k: r
+        for k, r in curated.items()
+        if r["gene_symbol"] in ("ABCC9", "KCNJ8", "KCNJ11")
+        and "minoxidil" in r["intervention"].lower()
+    }
+    assert len(minoxidil) == 15
+    assert {r["gene_symbol"] for r in minoxidil.values()} == {"ABCC9", "KCNJ8"}
+    for key, r in minoxidil.items():
+        note = r["curator_note"]
+        assert rg.TARGET_DISAGREEMENT_MARKER in note, key
+        assert "KCNJ8" in note and "KCNJ11" in note, key
+        assert "neither is preferred" in note, key
+        assert r["review_correction"], key
+
+
+def test_real_curation_corrections_left_the_verifier_fields_and_rows_alone():
+    """A review correction may not add, drop or reorder rows, or touch source and quote."""
+    n_corrected = 0
+    for path in sorted(rg.CURATION_DIR.glob(f"*{rg.VERIFIED_SUFFIX}")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        original = (path.parent / path.name.replace(".verified", "")).read_text(encoding="utf-8")
+        assert len(lines) == len(original.splitlines()), path.name
+        for line in lines:
+            obj = json.loads(line)
+            if "review_correction" not in obj:
+                continue
+            n_corrected += 1
+            assert obj["verification"] in rg.COUNTED_STATUSES | {"not_checkable"}
+            assert obj["verification_note"] and obj["verified_source_accessed"]
+    assert n_corrected == 24

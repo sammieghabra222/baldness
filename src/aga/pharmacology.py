@@ -147,6 +147,10 @@ HAIR_INDICATIONS: dict[str, tuple[str, str]] = {
     "MONDO_0005483": ("chemotherapy-induced alopecia", "alopecia_other"),
     "EFO_1002028": ("cicatricial alopecia", "alopecia_other"),
     "EFO_0009855": ("frontal fibrosing alopecia", "alopecia_other"),
+    # Scarring alopecia. Its only ontology parent is "lichen planus", not "alopecia", so
+    # the ontology check alone never sees it; the disease index itself describes frontal
+    # fibrosing alopecia (the row above) as one of its three forms.
+    "EFO_0009856": ("lichen planopilaris", "alopecia_other"),
     "MONDO_0022113": ("central centrifugal cicatricial alopecia", "alopecia_other"),
     "MONDO_0003037": ("hypotrichosis", "hypotrichosis"),
     "MONDO_0018914": ("hypotrichosis simplex", "hypotrichosis"),
@@ -173,9 +177,30 @@ HAIR_NEAR_MISSES: dict[str, tuple[str, str]] = {
     "MONDO_0002154": ("trichomoniasis", "parasitic infection"),
     "EFO_0007520": ("trichinosis", "roundworm infection"),
     "MONDO_0005968": ("sporotrichosis", "fungal infection"),
+    "MONDO_0100017": (
+        "pityriasis rubra pilaris",
+        "scaling, inflammatory skin disease named for its follicular bumps; hair thinning "
+        "is an occasional feature, not what the drugs are tested against",
+    ),
+    "MONDO_0010585": (
+        "X-linked hypohidrotic ectodermal dysplasia",
+        "congenital developmental disorder of sweat glands, teeth and hair caused by EDA "
+        "mutations; sparse hair from birth is one feature, it is not a hair-loss "
+        "indication. Listed here so it stays visible: it is the ectodysplasin pathway",
+    ),
 }
 #: Case-insensitive screen used only to catch unreviewed hair-looking disease names.
-HAIR_NAME_PATTERN = r"(?i)alopec|hair|bald|hirsut|trich|scalp|follic|effluvium"
+#: It is a net, not a classifier: a hit only forces a human decision (add the id to one
+#: of the two dictionaries above). It cannot catch a hair-loss disease whose name has
+#: none of these fragments AND which sits outside the "alopecia" branch of the
+#: ontology, so widen it whenever such a term is found. "pilar" / "pili" cover lichen
+#: planopilaris, pili torti and similar; "atrich" atrichia (already caught by "trich",
+#: kept so the intent is explicit); "madaros" madarosis (loss
+#: of eyelashes or eyebrows); "ectodermal dysplas" the syndromes with sparse hair.
+HAIR_NAME_PATTERN = (
+    r"(?i)alopec|hair|bald|hirsut|trich|scalp|follic|effluvium"
+    r"|pilar|pili|atrich|madaros|eyelash|eyebrow|ectodermal dysplas"
+)
 
 # --------------------------------------------------------------------------------------
 # Schemas
@@ -916,6 +941,8 @@ gene_drug.parquet           one row per (gene, drug)
 gene_pharmacology.parquet   one row per gene with a drug or a chemical probe
 pharmacology_report.json    counts, matched hair-loss indications, sanity checks
 LICENSE_NOTE.txt            this file
+(The tractability stage writes its own share-alike tables here, described in
+LICENSE_NOTE_tractability.txt.)
 """
 
 

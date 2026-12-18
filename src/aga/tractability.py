@@ -43,6 +43,27 @@ that order that is true. ``no_evidence`` means the gene was assessed and every b
 false; ``not_assessed`` means the gene is not in the tractability table at all (almost
 every non-protein-coding gene).
 
+TWO VIEWS, TWO DIRECTORIES (decisions D003, D010). Open Targets computes many of these
+buckets FROM share-alike sources (ChEMBL, DrugEBIlity and the Human Protein Atlas, all
+CC BY-SA 3.0) or from sources whose terms this project could not confirm. So the module
+writes the answer twice:
+
+* ``data/evidence/gene_tractability.parquet`` (+ ``_long``, + ``tractability_report.json``)
+  is the "CC0 view". It is built ONLY from buckets, columns and safety sources whose
+  origin is permissive. It contains no clinical precedent at all, because every clinical
+  bucket comes from ChEMBL. Its "nothing found" category is spelled
+  ``no_evidence_in_cc0_view`` on purpose: it does NOT mean nothing is known, only that
+  nothing permissively licensed is true. A gene with an approved drug can carry it.
+* ``data/evidence_chembl/gene_tractability_chembl.parquet`` (+ ``_long``, + report, +
+  ``LICENSE_NOTE_tractability.txt``) is the "with share-alike" view: every bucket and
+  every column, with the same ``gene_id`` key and the same modality column names, so a
+  display layer can show the two side by side. It is the complete picture and the one a
+  scientist should read; it must not be copied into ``data/evidence/`` or a distributed
+  ranking.
+
+``assert_cc0_clean`` runs before anything is written and fails the build if a
+share-alike column, bucket, category, tier or safety source reaches the CC0 view.
+
 How it can mislead:
 
 * The category is the single best bucket. A gene whose only true bucket is weak (for
@@ -62,15 +83,22 @@ How it can mislead:
   health. Many ToxCast "events" are assay readouts, not adverse effects.
 
 Licence note: Open Targets marks its platform data CC0, and these four tables are read
-from it. Several buckets are nevertheless computed by Open Targets FROM share-alike
-sources (ChEMBL and the Human Protein Atlas, both CC BY-SA 3.0). Each bucket carries an
-``origin`` and a ``share_alike_origin`` flag so that a roll-up without them can be
-produced (``rollup(..., exclude_share_alike=True)``). See decisions D010.
+from it. The origin of every bucket, column and safety source, the layer it was assigned
+to and the reason are in ``ORIGIN_LICENCE``, ``COLUMN_LICENCE`` and
+``SAFETY_DATASOURCES`` below. The rule applied: a value stays in the CC0 view only if
+every source the Open Targets documentation names for it is listed in Open Targets'
+licence table with a licence that is not share-alike, or its permissive licence was read
+on the publisher's own page. Anything from a share-alike source, from a source absent
+from that table whose terms could not be confirmed, or whose origin the documentation
+leaves ambiguous, goes to the share-alike layer. This is an engineer's reading of
+licence text, not legal advice. "CC0 view" is a project label: some of what it keeps is
+CC BY 4.0 (UniProt, Gene Ontology, Ensembl, MGI), which requires attribution.
 
-Bucket definitions are from https://platform-docs.opentargets.org/target/tractability
-and prioritisation field definitions from
-https://platform-docs.opentargets.org/web-interface/analysis-tools/target-prioritisation
-(both read 2026-12-18).
+Bucket definitions are from https://platform-docs.opentargets.org/target/tractability,
+prioritisation field definitions from
+https://platform-docs.opentargets.org/web-interface/analysis-tools/target-prioritisation,
+safety sources from https://platform-docs.opentargets.org/target/safety and source
+licences from https://platform-docs.opentargets.org/licence (all read 2026-12-18).
 """
 
 from __future__ import annotations
@@ -82,7 +110,11 @@ import polars as pl
 
 from aga import config, geneids
 
+#: CC0 view. Nothing of share-alike or unconfirmed origin may be written here.
 EVIDENCE_DIR = config.DATA_DIR / "evidence"
+#: Share-alike layer (same directory the pharmacology stage writes to).
+SHARE_ALIKE_DIR = config.DATA_DIR / "evidence_chembl"
+DOCS_ACCESS_DATE = "2026-12-18"
 GENES_PATH = config.NORMALIZED_DIR / "genes" / "genes.parquet"
 
 SOURCE_TRACTABILITY = "opentargets_target_tractability"
@@ -126,13 +158,21 @@ MODALITIES = {
 NO_EVIDENCE = "no_evidence"
 NOT_ASSESSED = "not_assessed"
 RNA_CATEGORY = "not_assessed_by_open_targets"
+#: CC0 view only. Deliberately not "no_evidence": the gene may have true buckets (even an
+#: approved drug) that are withheld from this view because their origin is share-alike.
+NO_EVIDENCE_CC0 = "no_evidence_in_cc0_view"
+#: CC0 view only: every bucket of this modality is share-alike, so the view says nothing.
+NOT_AVAILABLE_CC0 = "not_available_in_cc0_view"
 
 TIER_CLINICAL = "clinical_precedent"
 TIER_DIRECT = "direct_evidence"
 TIER_INDIRECT = "indirect_or_predicted"
 TIER_NONE = "none"
+TIER_NONE_CC0 = "none_in_cc0_view"
 #: Best first. Tiers are a coarse grouping of the categories, the same for every modality.
 TIER_ORDER = (TIER_CLINICAL, TIER_DIRECT, TIER_INDIRECT, TIER_NONE, NOT_ASSESSED)
+#: Tiers that can occur in the CC0 view. There is no clinical tier: it is ChEMBL-derived.
+TIER_ORDER_CC0 = (TIER_DIRECT, TIER_INDIRECT, TIER_NONE_CC0, NOT_AVAILABLE_CC0, NOT_ASSESSED)
 
 TIER_EXPLANATIONS = {
     TIER_CLINICAL: (
@@ -156,6 +196,125 @@ TIER_EXPLANATIONS = {
         "do not code for a protein). No statement is made."
     ),
 }
+#: The CC0 view cannot use the wording above: it does not know whether a drug is in trials.
+TIER_EXPLANATIONS_CC0 = {
+    TIER_DIRECT: (
+        "Among the permissively licensed buckets there is experimental evidence that a "
+        "molecule of this kind engages the target: a crystal structure with a small "
+        "molecule bound, or published degrader work. This view cannot say whether a "
+        "drug has reached trials; that information is share-alike and withheld."
+    ),
+    TIER_INDIRECT: (
+        "Among the permissively licensed buckets only annotations are true: a recorded "
+        "cell-surface / secreted location, or features a degrader would need. Stronger "
+        "evidence may exist in the share-alike view."
+    ),
+    TIER_NONE_CC0: (
+        "The gene was assessed and no permissively licensed bucket is true. NOT the same "
+        "as no evidence: buckets withheld from this view (clinical precedent, ligands, "
+        "predicted pockets, ...) may be true. See the share-alike view."
+    ),
+    NOT_AVAILABLE_CC0: (
+        "Every bucket of this modality is of share-alike origin, so this view makes no "
+        "statement about any gene."
+    ),
+    NOT_ASSESSED: TIER_EXPLANATIONS[NOT_ASSESSED],
+}
+
+
+@dataclass(frozen=True)
+class OriginLicence:
+    """Where a value comes from, which layer it is assigned to, and why."""
+
+    share_alike: bool  # True = share-alike layer only (also used for "could not confirm")
+    licence: str
+    basis: str
+
+
+_OT_TABLE = f"Open Targets licence table (read {DOCS_ACCESS_DATE})"
+_OWN_PAGE = f"publisher's own page (read {DOCS_ACCESS_DATE})"
+
+#: Bucket origin (the ``origin`` string of each ``Bucket``) -> licence assignment.
+#: The origin is the source the Open Targets tractability page names for the bucket.
+ORIGIN_LICENCE: dict[str, OriginLicence] = {
+    "ChEMBL": OriginLicence(
+        True,
+        "CC BY-SA 3.0",
+        f"The tractability page says these assessments are 'ingested from ChEMBL' or "
+        f"gives ChEMBL as source; {_OT_TABLE} lists ChEMBL as CC BY-SA 3.0.",
+    ),
+    "Protein Data Bank": OriginLicence(
+        False,
+        "CC0 1.0",
+        f"Source named as the Protein Data Bank. Not in the Open Targets licence table; "
+        f"wwPDB usage policy, {_OWN_PAGE}: 'Data files contained in the PDB archive are "
+        f"available under the CC0 1.0 Universal (CC0 1.0) Public Domain Dedication'.",
+    ),
+    "DrugEBIlity": OriginLicence(
+        True,
+        "CC BY-SA 3.0",
+        f"Source named as DrugEBIlity, a ChEMBL-group resource. Its page "
+        f"(chembl.github.io/drugebility-structure-based-component, {_OWN_PAGE}) says its "
+        f"licensing is 'our standard Creative Commons - Attribution Share-Alike 3.0 "
+        f"Unported license'.",
+    ),
+    "Finan et al. druggable genome": OriginLicence(
+        True,
+        "unconfirmed; partly ChEMBL-derived",
+        "Source named as Finan et al. 2017 (PMID 28356508), a journal supplement with no "
+        "entry in the Open Targets licence table. That druggable genome was itself "
+        "assembled largely from ChEMBL drug-target and bioactivity records, so the "
+        "origin is at least partly share-alike and cannot be separated. Treated as "
+        "share-alike.",
+    ),
+    "UniProt": OriginLicence(
+        False, "CC BY 4.0", f"Source named as UniProt; {_OT_TABLE} lists UniProt as CC-BY 4.0."
+    ),
+    "Gene Ontology": OriginLicence(
+        False,
+        "CC BY 4.0",
+        f"Source named as Gene Ontology; {_OT_TABLE} lists Gene Ontology as CC-BY 4.0.",
+    ),
+    "UniProt (SignalP, TMHMM predictions)": OriginLicence(
+        True,
+        "unclear",
+        "The page gives the source as 'Uniprot SigP, TMHMM' and links the TMHMM tool at "
+        "DTU. It does not say whether the predictions are the annotations UniProt "
+        "distributes (CC BY 4.0) or were produced by running the tool, and TMHMM has no "
+        "entry in the Open Targets licence table. Origin unclear, so treated as "
+        "share-alike.",
+    ),
+    "Human Protein Atlas": OriginLicence(
+        True,
+        "CC BY-SA 3.0",
+        f"Source named as the Human Protein Atlas; {_OT_TABLE} lists it as CC BY-SA 3.0.",
+    ),
+    "Europe PMC (curated PROTAC publications)": OriginLicence(
+        False,
+        "mixed publication licences, none share-alike listed",
+        f"Source named as Europe PMC: whether a target is mentioned in a hand-curated set "
+        f"of PROTAC papers. {_OT_TABLE} lists Europe PMC as 'CC-BY, CC-BY-NC or CC0 "
+        f"license or open access (depending on publication licenses)'. No share-alike "
+        f"term is listed, and the bucket is a yes/no fact about a mention, not text from "
+        f"the papers, so it is kept. A lawyer may read the CC-BY-NC part differently.",
+    ),
+    "PhosphoSitePlus, mUbiSiDa, Kim et al. 2011": OriginLicence(
+        True,
+        "unconfirmed",
+        "Sources named as PhosphoSitePlus, mUbiSiDa and Kim et al. 2011. None is in the "
+        "Open Targets licence table, and the PhosphoSitePlus terms could not be read "
+        "(its site refused automated access on the access date). Treated as share-alike. "
+        "If PhosphoSitePlus turns out to be non-commercial, D003 would exclude this "
+        "bucket from the project altogether: an owner decision.",
+    ),
+    "Mathieson et al. 2018": OriginLicence(
+        False,
+        "CC BY 4.0",
+        f"Source named as Mathieson et al. 2018 (Nat Commun 9:689). The article, "
+        f"{_OWN_PAGE}, is 'licensed under a Creative Commons Attribution 4.0 "
+        f"International License'.",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -166,8 +325,10 @@ class Bucket:
     bucket: str  # bucket name exactly as Open Targets provides it
     category: str  # readable name used in our tables
     tier: str
-    origin: str  # where Open Targets says the underlying fact comes from
-    share_alike_origin: bool  # underlying source is CC BY-SA (ChEMBL, HPA)
+    origin: str  # where Open Targets says the underlying fact comes from; key of ORIGIN_LICENCE
+    #: True = withheld from the CC0 view: the source is CC BY-SA, or its terms or the
+    #: origin itself could not be confirmed. Must equal ORIGIN_LICENCE[origin].share_alike.
+    share_alike_origin: bool
     explanation: str
 
 
@@ -233,7 +394,7 @@ LADDER: tuple[Bucket, ...] = (
         "high_quality_pocket",
         TIER_INDIRECT,
         "DrugEBIlity",
-        False,
+        True,
         "A computer prediction finds a pocket well suited to a small molecule "
         "(DrugEBIlity score >= 0.7). A prediction, not a measurement.",
     ),
@@ -243,7 +404,7 @@ LADDER: tuple[Bucket, ...] = (
         "medium_quality_pocket",
         TIER_INDIRECT,
         "DrugEBIlity",
-        False,
+        True,
         "A computer prediction finds a mediocre pocket (DrugEBIlity score between 0 and 0.7).",
     ),
     Bucket(
@@ -252,7 +413,7 @@ LADDER: tuple[Bucket, ...] = (
         "druggable_family",
         TIER_INDIRECT,
         "Finan et al. druggable genome",
-        False,
+        True,
         "The protein belongs to a family other members of which have been drugged. "
         "Guilt by association; says nothing about this protein itself.",
     ),
@@ -291,7 +452,7 @@ LADDER: tuple[Bucket, ...] = (
         "predicted_signal_peptide_or_transmembrane",
         TIER_INDIRECT,
         "UniProt (SignalP, TMHMM predictions)",
-        False,
+        True,
         "Sequence-based prediction of a signal peptide or membrane-spanning region, not "
         "destined for an internal organelle. A prediction from sequence alone.",
     ),
@@ -339,7 +500,7 @@ LADDER: tuple[Bucket, ...] = (
         "ubiquitination_site_database",
         TIER_INDIRECT,
         "PhosphoSitePlus, mUbiSiDa, Kim et al. 2011",
-        False,
+        True,
         "A ubiquitination site is reported in a large proteomics database. True for most "
         "assessed proteins, so on its own it distinguishes almost nothing.",
     ),
@@ -367,6 +528,12 @@ LADDER: tuple[Bucket, ...] = (
 )
 
 EXPECTED_BUCKETS = {(b.modality, b.bucket) for b in LADDER}
+#: Open Targets bucket names by layer. A name is never in both: the clinical buckets
+#: share names across modalities and are share-alike in all of them.
+SHARE_ALIKE_BUCKETS = frozenset(b.bucket for b in LADDER if b.share_alike_origin)
+OPEN_BUCKETS = frozenset(b.bucket for b in LADDER if not b.share_alike_origin)
+SHARE_ALIKE_CATEGORIES = frozenset(b.category for b in LADDER if b.share_alike_origin)
+OPEN_CATEGORIES = frozenset(b.category for b in LADDER if not b.share_alike_origin)
 
 NONE_EXPLANATIONS = {
     NO_EVIDENCE: "Assessed by Open Targets; every bucket for this modality was false.",
@@ -412,7 +579,21 @@ def ladder_frame() -> pl.DataFrame:
         raise TractabilityError("LADDER lists a bucket twice")
     if out.select("modality_code", "category").is_duplicated().any():
         raise TractabilityError("LADDER reuses a category name within a modality")
+    for b in LADDER:
+        if b.origin not in ORIGIN_LICENCE:
+            raise TractabilityError(f"bucket {b.bucket!r}: origin {b.origin!r} has no licence entry")
+        if ORIGIN_LICENCE[b.origin].share_alike != b.share_alike_origin:
+            raise TractabilityError(
+                f"bucket {b.bucket!r}: share_alike_origin disagrees with ORIGIN_LICENCE"
+            )
+    if SHARE_ALIKE_BUCKETS & OPEN_BUCKETS or SHARE_ALIKE_CATEGORIES & OPEN_CATEGORIES:
+        raise TractabilityError("a bucket or category name is in both licence layers")
     return out
+
+
+def has_open_bucket(modality_code: str) -> bool:
+    """Whether the CC0 view can say anything about this modality."""
+    return any(b.modality == modality_code and not b.share_alike_origin for b in LADDER)
 
 
 def none_rank(modality_code: str) -> int:

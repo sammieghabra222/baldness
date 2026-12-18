@@ -18,7 +18,13 @@ from aga import config
 from aga.storage import s3_client
 
 PREFIX = "derived/"
-MIRRORED = (config.NORMALIZED_DIR, config.LOCI_DIR, config.DATA_DIR / "consistency")
+MIRRORED = (
+    config.NORMALIZED_DIR,
+    config.LOCI_DIR,
+    config.DATA_DIR / "consistency",
+    config.DATA_DIR / "evidence",
+    config.DATA_DIR / "evidence_chembl",  # share-alike layer: its own prefix in S3 too
+)
 
 
 class MirrorError(RuntimeError):
@@ -60,7 +66,10 @@ def push(dirs=None, *, data_dir: Path | None = None, s3=None, bucket=None, log=p
         for path in sorted(p for p in top.rglob("*") if p.is_file()):
             stage_dir = path.parent
             marked = any(
-                (d / "_SUCCESS.json").exists() or (d / "report.json").exists()
+                any(
+                    f.name == "_SUCCESS.json" or f.name.endswith("report.json")
+                    for f in d.glob("*.json")
+                )
                 for d in (stage_dir, *stage_dir.parents)
                 if top in (d, *d.parents)
             )

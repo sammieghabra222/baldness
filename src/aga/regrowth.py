@@ -41,11 +41,48 @@ What "counted" means
   (the verifier could not see the text that would back it) and ``unverified`` (nobody
   checked) rows stay in the table, visibly flagged, and never contribute to a gene's
   summary.
+* Literature row whose ``evidence_kind`` records **no outcome** (today only
+  ``clinical_trial_aga_results_not_posted``: a trial is registered, nothing has been
+  reported) is never counted, however well the registry record was verified.
+  "Confirmed" there means the registration exists, not that anything was observed
+  about hair. Such a row stays in the table with a ``not_counted_reason``, never adds
+  to a tier count and never raises ``best_tier``; the gene table reports how many a
+  gene has in ``n_no_outcome_items``.
 * Mouse row: follows the mouse table's own ``counted`` flag (coat-colour and vague
   "abnormal coat" terms are not counted).
 
+Every ``evidence_kind`` must be listed in ``EVIDENCE_KIND_RULES``, which says for each
+kind whether it carries an outcome and whether it is a negative result. A kind that is
+not listed stops the build, so a new kind cannot slip in without someone deciding
+whether it counts.
+
 A counted row is not a positive row. Failed trials and "no effect" experiments are
 counted, because knowing a target was tried and failed is evidence too.
+
+Negative results
+----------------
+Each evidence row carries an explicit ``is_negative_result``. It is true when the row's
+``direction`` is ``no_effect`` or its ``evidence_kind`` is one of the kinds registered
+as negative (a failed trial, a trial with mixed endpoints, a drug switch that argues
+against the target, a human-tissue test that did not support the hypothesis, an
+expression comparison that did not support the gene). It is derived from those two
+labels only, never from the free text. The free text is used for one thing: the build
+fails if a counted row's ``finding`` or ``curator_note`` opens with the word NEGATIVE
+(or "effectively negative") while its labels do not say negative, so the text and the
+labels cannot drift apart silently. ``has_negative_result`` at gene level is "any
+counted row has ``is_negative_result``".
+
+A negative row still counts towards its tier. A gene whose only R1 row is a failed
+trial has ``best_tier = R1``: the tier says in what kind of system the gene was tested,
+not that the test came out in its favour. The report lists such genes under
+``genes_best_tier_only_negative_rows``.
+
+Review corrections
+------------------
+A verified curation row may carry an optional ``review_correction`` string saying which
+labels were changed after verification and why. It is copied into the evidence table.
+The verifier's own fields (source, quote, verification status and note) are never
+changed by a correction.
 
 This is a categorical summary, NOT a score. Nothing here is a number to rank on, and
 nothing here is ever added to, multiplied with or otherwise folded into genetic
@@ -106,6 +143,21 @@ How this axis can mislead
 * **Target assignment.** For many drugs the cited trial does not name the protein
   target (minoxidil, bimatoprost, spironolactone). The gene on the row is the accepted
   pharmacology, sometimes one of several targets. Each ``curator_note`` says so.
+  For minoxidil the two layers of this project disagree: the curation follows the hair
+  follicle literature and files it under ABCC9 and KCNJ8, while the Open Targets drug
+  table used by the pharmacology layer files it under ABCC9 and KCNJ11. Neither is
+  preferred. Every minoxidil row says so in its ``curator_note`` and the report lists
+  those rows under ``rows_noting_target_disagreement``.
+* **Direction labels are a small vocabulary.** ``gain_of_function_causes_hair_loss`` and
+  ``loss_of_function_causes_hair_loss`` are also used for non-genetic experiments
+  (adding a protein or an agonist; deleting a gene in adult skin or giving an inhibitor)
+  and for outcomes short of visible hair loss (premature regression, failure to enter
+  the growth phase). The row's note says which. Where no label describes what was done
+  to the gene itself, the row is ``unclear``.
+* **"Mixed endpoints" is a blunt flag.** ``clinical_trial_aga_mixed_endpoints`` marks a
+  controlled trial in which one hair endpoint was met and another missed. It sets
+  ``has_negative_result`` although the trial was not a failure, and a gene so flagged
+  may still have a positive direction from the same row.
 * **A "conflict" is a prompt to read the rows, not a verdict.** Opposite directions can
   be real (dose, tissue, species, development versus adult) or an artefact of forcing a
   nuanced finding into one label. Equally, no conflict flag does not mean agreement:
@@ -121,6 +173,7 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
+from typing import NamedTuple
 
 import polars as pl
 
@@ -179,6 +232,74 @@ UNVERIFIED = "unverified"
 NOT_APPLICABLE = "not_applicable"
 COUNTED_STATUSES = frozenset({"confirmed", "corrected"})
 
+
+class KindRule(NamedTuple):
+    """How one ``evidence_kind`` is treated.
+
+    ``carries_outcome``: the source reports something that happened to hair (or, for R4,
+    where the gene is switched on). False means there is nothing to count.
+    ``negative``: the kind itself says the result went against the gene as a target,
+    whatever the ``direction`` label is.
+    """
+
+    carries_outcome: bool
+    negative: bool
+
+
+_COUNTS = KindRule(carries_outcome=True, negative=False)
+_NEGATIVE = KindRule(carries_outcome=True, negative=True)
+_NO_OUTCOME = KindRule(carries_outcome=False, negative=False)
+
+#: Every evidence kind the build accepts. Anything else is an error: adding a kind means
+#: deciding here whether it counts and whether it is a negative result.
+EVIDENCE_KIND_RULES: dict[str, KindRule] = {
+    # R1 clinical
+    "approved_drug_aga": _COUNTS,
+    "approved_drug_eyelash_hypotrichosis": _COUNTS,
+    "clinical_trial_aga": _COUNTS,
+    # A controlled trial where one hair endpoint was met and another missed.
+    "clinical_trial_aga_mixed_endpoints": _NEGATIVE,
+    # A registered trial with nothing reported: no outcome, never counted.
+    "clinical_trial_aga_results_not_posted": _NO_OUTCOME,
+    "clinical_trial_failed": _NEGATIVE,
+    "drug_response_biomarker": _COUNTS,
+    "drug_side_effect_hair_growth": _COUNTS,
+    "drug_side_effect_hair_loss": _COUNTS,
+    # The hair effect went away on another drug against the same target.
+    "drug_switch_argues_against_target": _NEGATIVE,
+    # R1 human genetics
+    "human_monogenic_absent_baldness": _COUNTS,
+    "human_monogenic_excess_hair": _COUNTS,
+    "human_monogenic_hair_loss": _COUNTS,
+    "human_rare_variant_association_aga": _COUNTS,
+    # R2 human follicles and cells in culture
+    "dermal_papilla_inductivity": _COUNTS,
+    "human_follicle_xenograft_perturbation": _COUNTS,
+    # A human-tissue test of a hypothesis from another system that did not hold up.
+    "organ_culture_hypothesis_not_supported": _NEGATIVE,
+    "organ_culture_knockdown": _COUNTS,
+    "organ_culture_perturbation": _COUNTS,
+    "primary_cell_perturbation": _COUNTS,
+    # R3 animals
+    "human_xenograft_pharmacology": _COUNTS,
+    "mouse_genetic": _COUNTS,
+    "mouse_pharmacology": _COUNTS,
+    "primate_pharmacology": _COUNTS,
+    # R4 expression
+    "balding_vs_nonbalding_expression": _COUNTS,
+    # The balding versus non-balding comparison did not support the gene.
+    "balding_vs_nonbalding_expression_not_supported": _NEGATIVE,
+    "follicle_compartment_localisation": _COUNTS,
+    "scalp_single_cell_expression": _COUNTS,
+}
+NO_OUTCOME_REASON = (
+    "source records no outcome (for example a registered trial with no results reported)"
+)
+#: A finding or note that opens like this must sit on a row labelled negative.
+NEGATIVE_OPENING = re.compile(r"^\W*(effectively\s+)?negative\b", re.IGNORECASE)
+#: Marker the curator notes use where two project layers assign a drug to different genes.
+TARGET_DISAGREEMENT_MARKER = "TARGET DISAGREEMENT"
+
 ORIGIN_LITERATURE = "curated_literature"
 ORIGIN_MOUSE = "open_targets_mouse_phenotype"
 MOUSE_SOURCE_KEY = "db:open_targets_mouse_phenotype"
@@ -198,6 +319,8 @@ BASE_FIELDS = (
     "curator_note",
 )
 VERIFICATION_FIELDS = ("verification", "verification_note", "verified_source_accessed")
+#: Optional, verified files only: what a later review changed on the row, and why.
+REVIEW_FIELD = "review_correction"
 SOURCE_FIELDS = ("pmid", "doi", "url", "title", "year")
 REQUIRED_TEXT_FIELDS = ("model", "intervention", "finding", "curator_note")
 
@@ -231,6 +354,8 @@ EVIDENCE_SCHEMA = {
     "origin": pl.String,
     "counted": pl.Boolean,
     "not_counted_reason": pl.String,
+    "is_negative_result": pl.Boolean,
+    "review_correction": pl.String,
     "source_key": pl.String,
     "source_file": pl.String,
     "source_line": pl.Int32,
@@ -247,6 +372,7 @@ GENE_SCHEMA = {
     "n_r3_mouse_terms": pl.Int32,
     "n_counted": pl.Int32,
     "n_not_counted": pl.Int32,
+    "n_no_outcome_items": pl.Int32,
     "best_tier": pl.String,
     "best_literature_tier": pl.String,
     "has_aga_context": pl.Boolean,
@@ -257,6 +383,7 @@ GENE_SCHEMA = {
     "n_activity_harms_hair": pl.Int32,
     "has_conflicting_direction": pl.Boolean,
     "has_negative_result": pl.Boolean,
+    "n_negative_results": pl.Int32,
     "n_sources": pl.Int32,
     "n_literature_sources": pl.Int32,
     "has_unsupported_item": pl.Boolean,
@@ -326,7 +453,7 @@ def parse_row(obj: object, *, path: Path, line_no: int, verified: bool, variants
     missing = sorted(expected - set(obj))
     if missing:
         _fail(path, line_no, f"missing field(s) {missing}")
-    extra = sorted(set(obj) - set(BASE_FIELDS) - set(VERIFICATION_FIELDS))
+    extra = sorted(set(obj) - set(BASE_FIELDS) - set(VERIFICATION_FIELDS) - {REVIEW_FIELD})
     if extra:
         _fail(path, line_no, f"unexpected field(s) {extra}")
 
@@ -338,6 +465,20 @@ def parse_row(obj: object, *, path: Path, line_no: int, verified: bool, variants
     kind = obj["evidence_kind"]
     if not isinstance(kind, str) or not SNAKE_CASE.match(kind):
         _fail(path, line_no, f"evidence_kind {kind!r} is not a snake_case label")
+    if kind not in EVIDENCE_KIND_RULES:
+        _fail(
+            path,
+            line_no,
+            f"evidence_kind {kind!r} is not in EVIDENCE_KIND_RULES; add it there and say "
+            "whether it carries an outcome and whether it is a negative result",
+        )
+    if not EVIDENCE_KIND_RULES[kind].carries_outcome and obj["direction"] != "unclear":
+        _fail(
+            path,
+            line_no,
+            f"evidence_kind {kind!r} records no outcome, so direction must be 'unclear', "
+            f"got {obj['direction']!r}",
+        )
     if obj["direction"] not in DIRECTIONS:
         _fail(path, line_no, f"direction {obj['direction']!r} not in the allowed vocabulary")
     if obj["context"] not in CONTEXTS:
@@ -383,11 +524,14 @@ def parse_row(obj: object, *, path: Path, line_no: int, verified: bool, variants
             _fail(path, line_no, f"verification {verification!r} not in {VERIFIED_STATUSES}")
         note = _require_text(path, line_no, "verification_note", obj["verification_note"])
         _require_text(path, line_no, "verified_source_accessed", obj["verified_source_accessed"])
+        review = None
+        if REVIEW_FIELD in obj:
+            review = _require_text(path, line_no, REVIEW_FIELD, obj[REVIEW_FIELD])
     else:
-        stray = sorted(set(obj) & set(VERIFICATION_FIELDS))
+        stray = sorted(set(obj) & (set(VERIFICATION_FIELDS) | {REVIEW_FIELD}))
         if stray:
             _fail(path, line_no, f"unverified file carries verification field(s) {stray}")
-        verification, note = UNVERIFIED, None
+        verification, note, review = UNVERIFIED, None, None
 
     return {
         "gene_symbol": symbol,
@@ -408,6 +552,7 @@ def parse_row(obj: object, *, path: Path, line_no: int, verified: bool, variants
         "curator_note": obj["curator_note"],
         "verification": verification,
         "verification_note": note,
+        "review_correction": review,
         "source_file": path.name,
         "source_line": line_no,
     }
@@ -537,15 +682,22 @@ def literature_source_key(pmid: str | None, doi: str | None, url: str) -> str:
     return f"url:{url}"
 
 
-def not_counted_reason(verification: str) -> str | None:
-    """Why a literature row is not counted, or None if it is."""
-    if verification in COUNTED_STATUSES:
-        return None
-    return {
-        "unsupported": "verifier found the cited source does not support the claim",
-        "not_checkable": "verifier could not access text that supports the claim",
-        UNVERIFIED: "row has not been independently verified",
-    }[verification]
+def not_counted_reason(verification: str, evidence_kind: str) -> str | None:
+    """Why a literature row is not counted, or None if it is.
+
+    Two independent tests, both must pass: the verifier confirmed (or corrected) the row,
+    and the row's kind carries an outcome. A failed verification is reported first,
+    because it is the more serious problem with the row.
+    """
+    if verification not in COUNTED_STATUSES:
+        return {
+            "unsupported": "verifier found the cited source does not support the claim",
+            "not_checkable": "verifier could not access text that supports the claim",
+            UNVERIFIED: "row has not been independently verified",
+        }[verification]
+    if not EVIDENCE_KIND_RULES[evidence_kind].carries_outcome:
+        return NO_OUTCOME_REASON
+    return None
 
 
 def build_literature_evidence(rows: list[dict], genes: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
@@ -570,7 +722,7 @@ def build_literature_evidence(rows: list[dict], genes: pl.DataFrame) -> tuple[pl
                 }
             )
             continue
-        reason = not_counted_reason(r["verification"])
+        reason = not_counted_reason(r["verification"], r["evidence_kind"])
         kept.append(
             {
                 "evidence_id": f"lit:{r['source_file'].split('.')[0]}:{r['source_line']}",
@@ -582,6 +734,7 @@ def build_literature_evidence(rows: list[dict], genes: pl.DataFrame) -> tuple[pl
                 "origin": ORIGIN_LITERATURE,
                 "counted": reason is None,
                 "not_counted_reason": reason,
+                "is_negative_result": is_negative_result(r["direction"], r["evidence_kind"]),
                 "source_key": literature_source_key(
                     r["source_pmid"], r["source_doi"], r["source_url"]
                 ),
@@ -626,9 +779,19 @@ def validate_mouse(mouse: pl.DataFrame, genes: pl.DataFrame) -> None:
     bad_dir = set(mouse["direction"].unique()) - set(DIRECTIONS)
     if bad_dir:
         raise RegrowthFormatError(f"mouse table: unknown direction(s) {sorted(bad_dir)}")
-    bad_kind = [k for k in mouse["evidence_kind"].unique() if not SNAKE_CASE.match(k)]
+    bad_kind = sorted(set(mouse["evidence_kind"].unique()) - set(EVIDENCE_KIND_RULES))
     if bad_kind:
-        raise RegrowthFormatError(f"mouse table: evidence_kind(s) {bad_kind} not snake_case")
+        raise RegrowthFormatError(
+            f"mouse table: evidence_kind(s) {bad_kind} not in EVIDENCE_KIND_RULES"
+        )
+    no_outcome = [
+        k for k in mouse["evidence_kind"].unique() if not EVIDENCE_KIND_RULES[k].carries_outcome
+    ]
+    if no_outcome:
+        raise RegrowthFormatError(
+            f"mouse table: evidence_kind(s) {sorted(no_outcome)} record no outcome; the mouse "
+            "table's own counted flag cannot be honoured for them"
+        )
 
 
 def _plural(n: int, word: str) -> str:
@@ -702,6 +865,8 @@ def build_mouse_evidence(mouse: pl.DataFrame, genes: pl.DataFrame) -> pl.DataFra
                 "origin": ORIGIN_MOUSE,
                 "counted": r["counted"],
                 "not_counted_reason": reason,
+                "is_negative_result": is_negative_result(r["direction"], r["evidence_kind"]),
+                "review_correction": None,
                 "source_key": MOUSE_SOURCE_KEY,
                 "source_file": MOUSE_TABLE.name,
                 "source_line": None,
@@ -711,20 +876,68 @@ def build_mouse_evidence(mouse: pl.DataFrame, genes: pl.DataFrame) -> pl.DataFra
 
 
 def is_negative_result(direction: str, evidence_kind: str) -> bool:
-    """A tested-and-failed result: direction ``no_effect``, or a kind labelled failed."""
-    return direction == DIRECTION_NO_EFFECT or "failed" in evidence_kind.split("_")
+    """A result that went against the gene, read from the row's two labels only.
+
+    True when ``direction`` is ``no_effect`` or the kind is registered as negative in
+    ``EVIDENCE_KIND_RULES``. Free text is never consulted here.
+    """
+    return direction == DIRECTION_NO_EFFECT or EVIDENCE_KIND_RULES[evidence_kind].negative
+
+
+def opens_with_negative(text: str | None) -> bool:
+    """Does a finding or note open by calling the result negative?"""
+    return bool(text) and NEGATIVE_OPENING.match(text) is not None
 
 
 def validate_evidence(evidence: pl.DataFrame, genes: pl.DataFrame) -> None:
     assert_known_gene_ids(evidence["gene_id"], genes, context="regrowth evidence")
     if evidence["evidence_id"].is_duplicated().any():
         raise RegrowthFormatError("regrowth evidence: duplicate evidence_id")
+    unknown = sorted(set(evidence["evidence_kind"].unique()) - set(EVIDENCE_KIND_RULES))
+    if unknown:
+        raise RegrowthFormatError(f"regrowth evidence: unregistered evidence_kind(s) {unknown}")
+    no_outcome_kinds = [k for k, rule in EVIDENCE_KIND_RULES.items() if not rule.carries_outcome]
+    leaked = evidence.filter(pl.col("counted") & pl.col("evidence_kind").is_in(no_outcome_kinds))
+    if leaked.height:
+        raise RegrowthFormatError(
+            "regrowth evidence: counted row(s) whose kind records no outcome: "
+            f"{leaked['evidence_id'].to_list()[:5]}"
+        )
     lit = evidence.filter(pl.col("origin") == ORIGIN_LITERATURE)
-    wrong = lit.filter(pl.col("counted") != pl.col("verification").is_in(list(COUNTED_STATUSES)))
+    wrong = lit.filter(
+        pl.col("counted")
+        != (
+            pl.col("verification").is_in(list(COUNTED_STATUSES))
+            & ~pl.col("evidence_kind").is_in(no_outcome_kinds)
+        )
+    )
     if wrong.height:
-        raise RegrowthFormatError("regrowth evidence: counted flag disagrees with verification")
+        raise RegrowthFormatError(
+            "regrowth evidence: counted flag disagrees with verification and evidence kind"
+        )
     if evidence.filter(pl.col("counted") != pl.col("not_counted_reason").is_null()).height:
         raise RegrowthFormatError("regrowth evidence: counted rows must have no reason, others one")
+    for r in evidence.iter_rows(named=True):
+        if r["is_negative_result"] != is_negative_result(r["direction"], r["evidence_kind"]):
+            raise RegrowthFormatError(
+                f"regrowth evidence: {r['evidence_id']} is_negative_result disagrees with its "
+                "direction and evidence_kind"
+            )
+        if (
+            r["counted"]
+            and not r["is_negative_result"]
+            and (opens_with_negative(r["finding"]) or opens_with_negative(r["curator_note"]))
+        ):
+            where = (
+                f"{r['source_file']}:{r['source_line']}"
+                if r["source_line"] is not None
+                else r["evidence_id"]
+            )
+            raise RegrowthFormatError(
+                f"{where}: finding or curator_note opens with NEGATIVE but the row is labelled "
+                f"direction={r['direction']!r}, evidence_kind={r['evidence_kind']!r}; set "
+                "direction to 'no_effect' or use an evidence kind registered as negative"
+            )
 
 
 # ------------------------------------------------------------------------ gene table
@@ -737,7 +950,8 @@ def summary_text(g: dict) -> str:
     if g["n_counted"] == 0:
         return (
             f"{symbol} has no counted regrowth evidence: {_plural(not_counted, 'item')} on file "
-            "but none counted (unsupported, not checkable, unverified, or a mouse phenotype "
+            "but none counted (unsupported, not checkable, unverified, a source that records "
+            "no outcome such as a registered trial without results, or a mouse phenotype "
             "category that says nothing about hair growth)."
         )
     r3 = f"{g['n_r3']} R3"
@@ -766,7 +980,13 @@ def summary_text(g: dict) -> str:
     if g["has_negative_result"]:
         parts.append("includes a negative or failed result")
     if not_counted:
-        parts.append(f"{_plural(not_counted, 'further item')} on file not counted")
+        further = f"{_plural(not_counted, 'further item')} on file not counted"
+        if g["n_no_outcome_items"]:
+            further += (
+                f" ({g['n_no_outcome_items']} of them a source that records no outcome, such "
+                "as a registered trial without results)"
+            )
+        parts.append(further)
     return first + " " + "; ".join(parts) + "."
 
 
@@ -799,6 +1019,9 @@ def build_gene_table(evidence: pl.DataFrame) -> pl.DataFrame:
             "n_r3_mouse_terms": c.filter(pl.col("origin") == ORIGIN_MOUSE).height,
             "n_counted": c.height,
             "n_not_counted": grp.height - c.height,
+            "n_no_outcome_items": grp.filter(
+                pl.col("not_counted_reason") == NO_OUTCOME_REASON
+            ).height,
             "best_tier": next((t for t in TIERS if per_tier[t]), None),
             "best_literature_tier": next((t for t in TIERS if t in lit_tiers), None),
             "has_aga_context": bool((c["context"] == CONTEXT_AGA).any()),
@@ -808,10 +1031,8 @@ def build_gene_table(evidence: pl.DataFrame) -> pl.DataFrame:
             "n_activity_helps_hair": helps,
             "n_activity_harms_hair": harms,
             "has_conflicting_direction": helps > 0 and harms > 0,
-            "has_negative_result": any(
-                is_negative_result(d, k)
-                for d, k in zip(directions, c["evidence_kind"].to_list(), strict=True)
-            ),
+            "has_negative_result": bool(c["is_negative_result"].any()),
+            "n_negative_results": int(c["is_negative_result"].sum()),
             "n_sources": c["source_key"].n_unique(),
             "n_literature_sources": lit["source_key"].n_unique(),
             "has_unsupported_item": bool((grp["verification"] == "unsupported").any()),
@@ -859,7 +1080,59 @@ def summarise(evidence: pl.DataFrame, gene_table: pl.DataFrame, l2g: pl.DataFram
         .filter((pl.col("n_true") > 0) & (pl.col("n_true") < pl.col("n")))
         .sort("symbol")
     )
+    kind_rows = Counter(evidence["evidence_kind"].to_list())
+    kind_counted = Counter(counted["evidence_kind"].to_list())
+    # What each gene's best tier would be if rows with no outcome were counted like any
+    # other verified row. Reported so the effect of the no-outcome rule is visible.
+    no_outcome = evidence.filter(pl.col("not_counted_reason") == NO_OUTCOME_REASON)
+    lowered = []
+    for (gene_id,), grp in no_outcome.group_by(["gene_id"], maintain_order=True):
+        g = gene_table.row(by_predicate=pl.col("gene_id") == gene_id, named=True)
+        tiers = set(grp["tier"].to_list()) | ({g["best_tier"]} - {None})
+        would_be = next(t for t in TIERS if t in tiers)
+        if would_be != g["best_tier"]:
+            lowered.append(
+                {
+                    "symbol": g["symbol"],
+                    "best_tier": g["best_tier"],
+                    "best_tier_if_no_outcome_rows_counted": would_be,
+                }
+            )
+    # Genes whose best tier is held up only by negative rows.
+    only_negative = []
+    for g in with_counted.sort("symbol").iter_rows(named=True):
+        top = counted.filter(
+            (pl.col("gene_id") == g["gene_id"]) & (pl.col("tier") == g["best_tier"])
+        )
+        if top["is_negative_result"].all():
+            only_negative.append({"symbol": g["symbol"], "best_tier": g["best_tier"]})
     summary = {
+        "evidence_kinds": [
+            {
+                "evidence_kind": kind,
+                "carries_outcome": rule.carries_outcome,
+                "is_negative_kind": rule.negative,
+                "rows": kind_rows.get(kind, 0),
+                "counted_rows": kind_counted.get(kind, 0),
+            }
+            for kind, rule in sorted(EVIDENCE_KIND_RULES.items())
+        ],
+        "n_rows_no_outcome": no_outcome.height,
+        "genes_with_no_outcome_item": gene_table.filter(pl.col("n_no_outcome_items") > 0)
+        .sort("symbol")["symbol"]
+        .to_list(),
+        "genes_best_tier_lowered_by_no_outcome_rule": sorted(lowered, key=lambda x: x["symbol"]),
+        "genes_best_tier_only_negative_rows": only_negative,
+        "n_counted_rows_negative": int(counted["is_negative_result"].sum()),
+        "rows_noting_target_disagreement": evidence.filter(
+            pl.col("curator_note").str.contains(TARGET_DISAGREEMENT_MARKER, literal=True)
+        )
+        .sort("evidence_id")
+        .select("evidence_id", "symbol")
+        .rows(),
+        "review_corrected_rows": evidence.filter(pl.col("review_correction").is_not_null())
+        .sort("evidence_id")["evidence_id"]
+        .to_list(),
         "n_evidence_rows": evidence.height,
         "rows_by_origin": _counts(evidence, "origin"),
         "rows_by_tier": tier_counts(evidence, "tier"),
@@ -1003,6 +1276,11 @@ def run(log=print) -> dict:
     log(f"mouse rows {report['n_mouse_rows_loaded']:,}")
     log(f"evidence rows {s['n_evidence_rows']:,}: by tier {s['rows_by_tier']}")
     log(f"counted {s['rows_counted']:,} by tier {s['counted_rows_by_tier']}")
+    log(
+        f"rows with no outcome, never counted: {s['n_rows_no_outcome']} "
+        f"(genes {s['genes_with_no_outcome_item']}); best tier lowered by this rule: "
+        f"{s['genes_best_tier_lowered_by_no_outcome_rule']}"
+    )
     log(f"literature by verification {s['literature_rows_by_verification']}")
     log(f"genes {s['n_genes']:,}; with counted evidence {s['n_genes_with_counted_evidence']:,}")
     log(f"genes by best tier {s['genes_by_best_tier']}")

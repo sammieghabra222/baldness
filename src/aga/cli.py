@@ -24,6 +24,12 @@ def main() -> None:
         sub.choices[stage].add_argument(
             "--no-mirror", action="store_true", help="do not copy the outputs to S3"
         )
+    sub.add_parser(
+        "evidence",
+        help="gene-level evidence tables and the candidate list",
+    )
+    p = sub.add_parser("report", help="build the offline dashboard reports/dashboard.html")
+    p.add_argument("--no-chembl", action="store_true", help="leave out the share-alike layer")
     sub.add_parser("check", help="parsing consistency and allele check, Yap vs Pan-UKB")
     sub.add_parser("push", help="copy derived tables to S3 (done automatically after stages)")
     sub.add_parser("pull", help="restore derived tables from S3 into the local cache")
@@ -41,6 +47,14 @@ def main() -> None:
         from aga.loci import run
 
         run(window_kb=args.window_kb)
+    elif args.stage == "evidence":
+        from aga import evidence
+
+        evidence.run()
+    elif args.stage == "report":
+        from aga import report
+
+        report.run(include_chembl=not args.no_chembl)
     elif args.stage == "check":
         from aga.consistency import run
 

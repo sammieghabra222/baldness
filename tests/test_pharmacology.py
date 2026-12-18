@@ -382,6 +382,53 @@ def test_unreviewed_hair_disease_stops_the_build():
         pharmacology.classify_hair_indications(ind, dis)
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "lichen planopilaris",  # the term the old screen let through
+        "pili torti",
+        "madarosis",
+        "loss of eyelashes",
+        "Sparse eyebrows, familial",
+        "hidrotic ectodermal dysplasia",
+    ],
+)
+def test_wider_name_screen_catches_hair_names_the_old_pattern_missed(name):
+    old_pattern = r"(?i)alopec|hair|bald|hirsut|trich|scalp|follic|effluvium"
+    assert not pl.Series([name]).str.contains(old_pattern)[0]  # the old screen missed it
+    ind = indication().vstack(indication([("CHEMBL3", "EFO_9999999", "PHASE_2")]))
+    dis = disease([("EFO_9999999", name, [])])
+    with pytest.raises(PharmacologyError, match="neither HAIR_INDICATIONS"):
+        pharmacology.classify_hair_indications(ind, dis)
+
+
+def test_lichen_planopilaris_is_an_alopecia_like_frontal_fibrosing_alopecia():
+    """Both scarring alopecias get the same category and both set the alopecia flag."""
+    hi = pharmacology.HAIR_INDICATIONS
+    assert hi["EFO_0009856"] == ("lichen planopilaris", "alopecia_other")
+    assert hi["EFO_0009856"][1] == hi["EFO_0009855"][1]
+    ind = indication().vstack(indication([("CHEMBL3", "EFO_0009856", "PHASE_2")]))
+    tables, report = pharmacology.build(inputs(indication=ind), GENES)
+    anti = row(tables["gene_drug"], drug_id="CHEMBL3")
+    assert anti["has_alopecia_indication"] and not anti["has_aga_indication"]
+    assert anti["alopecia_best_stage"] == "PHASE_2"
+    assert {h["disease_id"] for h in anti["hair_indications"]} == {"EFO_0009856"}
+    matched = {m["disease_id"]: m for m in report["hair_indications"]["matched"]}
+    assert matched["EFO_0009856"]["n_drugs"] == 1
+
+
+def test_reviewed_near_misses_from_the_wider_screen_are_excluded_with_a_reason():
+    for did in ("MONDO_0100017", "MONDO_0010585"):
+        assert did in pharmacology.HAIR_NEAR_MISSES and did not in pharmacology.HAIR_INDICATIONS
+        assert pharmacology.HAIR_NEAR_MISSES[did][1].strip()
+    ind = indication().vstack(indication([("CHEMBL3", "MONDO_0010585", "PHASE_2")]))
+    tables, report = pharmacology.build(inputs(indication=ind), GENES)
+    anti = row(tables["gene_drug"], drug_id="CHEMBL3")
+    assert not anti["has_alopecia_indication"] and anti["hair_indications"] == []
+    near = {m["disease_id"]: m for m in report["hair_indications"]["near_misses_excluded"]}
+    assert near["MONDO_0010585"]["n_drugs"] == 1
+
+
 def test_renamed_reviewed_disease_stops_the_build():
     dis = disease().with_columns(
         pl.when(pl.col("id") == "MONDO_0005339")
