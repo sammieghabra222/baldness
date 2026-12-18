@@ -83,6 +83,20 @@ the same UK Biobank men, so nothing here is replication.
 
 ## From variant to gene
 
+**Clumping (by distance).** Reducing thousands of significant variants to a few
+representatives: keep the most significant, discard its neighbours within a window,
+repeat. *Misleads when* the window is the wrong size for the region: too small and one
+association is counted several times (our chrX AR region), too large and neighbours
+that are truly separate are swallowed. Real clumping uses LD, not distance.
+
+**Single linkage.** A grouping rule: A joins B's group if A is close to *any* member.
+Groups can therefore grow into long chains whose two ends are far apart. *Misleads
+when* a chain is read as one biological unit.
+
+**Raw clump (this project).** A distance clump of Yap's own genome-wide significant
+variants. It says only "there is an association here in Yap's data". No fine-mapping,
+no gene scores. See decisions D016.
+
 **Fine-mapping.** Statistical methods that, within a locus, estimate the probability
 each variant is the causal one, using the LD pattern.
 

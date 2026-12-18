@@ -214,6 +214,77 @@ GENCODE 39, GTEx v11 on 47, Open Targets on 50), and the scalp atlas gives symbo
 
 ---
 
+## D016 — Locus collapsing: lead variants within 250 kb, single linkage (2026-12-17) [contestable]
+
+**What it does.** Thirty-four studies of the same trait each report their own
+association signals, and most are the same biological association seen again. Before
+counting or ranking anything we group signals into *loci* so each association is
+counted once. Two signals are linked if their lead variants are on the same chromosome
+and at most 250 kb apart; links are transitive, so a chain of signals forms one locus.
+
+**Inputs.** (a) The 1,548 Open Targets 26.12 credible sets of the 34 studies. (b) 636
+"raw clumps" from Yap's own statistics: take the most significant variant, absorb every
+genome-wide significant variant within 250 kb, repeat. Raw clumps exist because Open
+Targets holds Yap only as 350 published top hits, and Yap is the only dense chrX data
+(D008). A raw clump has no fine-mapping and no gene scores.
+
+**Result.** 2,184 signals collapse into 578 loci (39 on chrX). 378 loci contain both
+kinds of signal, 164 only raw clumps, 36 only credible sets.
+
+**How it can mislead.**
+
+- *The count depends on the window.* 836 loci at 50 kb, 741 at 100, 578 at 250, 388 at
+  500, 340 at 1,000. There is no plateau, so "578 loci" is a convention, not a
+  measurement. It is the number of groups this rule makes.
+- *Over-merging.* Chaining produces four loci whose lead variants span more than 1 Mb
+  (largest 1.34 Mb at 1p12). Such a locus can hold several distinct causal genes. Gene
+  assignment therefore stays per credible set; the locus is only a counting unit.
+- *Under-merging, worst on chrX.* Raw clump leads are more than 250 kb apart by
+  construction, so two adjacent raw clumps never link to each other. Around the
+  androgen receptor, chrX 62.5-70.0 Mb is one unbroken 7.5 Mb run of significant
+  variants (low recombination next to the centromere, plus an association at
+  p ~ 1e-1998 whose correlated neighbours stay significant very far away). The rule
+  cuts it into 16 "loci", 12 of them raw-clump-only. These are almost certainly echoes
+  of the AR/EDA2R signal, not 16 associations. A second chrX run (53.2-58.5 Mb) is cut
+  the same way.
+- *Most raw-only loci are shoulders, not discoveries.* 122 of the 164 raw-only loci
+  (102 autosomal, 20 chrX) lie within 500 kb of a stronger raw clump in a neighbouring
+  locus. The clumping rule absorbs 250 kb either side of a strong lead, and significant
+  variants just beyond that become a new clump that by construction links to nothing.
+  Only 42 raw-only loci are isolated. So "164 loci Open Targets lacks" would be a false
+  reading; at most about 42 are candidates for that, and the 578 total is inflated by
+  the same mechanism. (500 kb is a rough proxy here, not a statistical test.)
+- *Distance is a stand-in for correlation.* The correct criterion is linkage
+  disequilibrium (whether variants are inherited together), which needs a genotype
+  reference panel we have not acquired. Planned for Milestone 2 with fine-mapping.
+- *Raw-only loci are weak.* 93 of the 140 autosomal raw-only loci peak below
+  p = 1e-10, i.e. just over the threshold, in a single study, with no replication
+  possible (D005).
+
+**The alternative, and why it is not the default.** Linking raw significant variants
+whenever the gap between neighbours is under 250 kb gives 400 Yap regions and puts the
+whole 7.5 Mb AR block in one. That removes the chrX fragmentation but creates 26
+regions over 1 Mb, each too wide to say anything about a gene. Neither rule is right
+without LD. A statistical geneticist would reasonably prefer LD-based clumping or
+conditional analysis (as Yap did: 624 conditionally independent variants), and would
+treat the chrX pericentromeric block as a single region to be dissected by conditional
+analysis.
+
+**Independent review (2026-12-17).** A separate agent recomputed the signal and locus
+tables from the Parquet files with its own code: every count above reproduced, and
+shuffling the input rows gave identical output. It also confirmed the builds agree:
+all 350 Yap credible-set leads sit on a Yap row at the same GRCh38 position, against
+14 when compared with Yap's original GRCh37 positions. Defects it found (L2G rank
+computed per file, NaN p-values able to lead a clump, a null study type passing the
+GWAS check, incomplete cache key, misleading sensitivity label) are fixed with tests.
+Known and not yet fixed: acquisition trusts one directory listing for the file count,
+does not notice an edited URL for an already-fetched file, and resumes a partial
+download on size alone when the server sends no ETag.
+
+**Not yet active.** Linking signals that share credible-set variants (which would
+catch the same association reported with leads further than 250 kb apart) is
+implemented and tested but needs the credible-set member table, still downloading.
+
 ## Planned (recorded now so they are not forgotten; detailed when implemented)
 
 - **D017 — Rank by confidence in the gene assignment, not by p-value or effect size.**
@@ -231,3 +302,17 @@ GENCODE 39, GTEx v11 on 47, Open Targets on 50), and the scalp atlas gives symbo
 
 - 2026-12-17: Research and identifier verification complete
   (`docs/identifier-verification.md`). Step 2 (environment, skeleton, docs) complete.
+- 2026-12-17: Step 3 (acquisition) partly complete. In S3 and the manifest, marked
+  complete: Yap sumstats + README, Open Targets 26.12 study / credible_set /
+  l2g_prediction / target / disease, Ensembl chain, HGNC, Pan-UKB phenotype manifest.
+  **Not yet acquired:** Open Targets credible_set_variant (1 of 20 files), Jiang raw
+  (x2), Pan-UKB per-variant files (x4). The EBI mirror delivers about 1 MB/s; downloads
+  resume across runs (`aga acquire` is idempotent).
+- 2026-12-17: Step 4 (normalization) complete for Yap (19,094,784 rows, all assertions
+  pass, 0/2 chrX dosage confirmed), the gene index (78,733 genes) and Open Targets
+  (counts equal the verified values). **Not yet run**, waiting on downloads: Pan-UKB
+  normalization, the Jiang chromosome-set check, the Yap vs Pan-UKB allele check (D012)
+  and the parsing consistency check (D006).
+- 2026-12-17: Step 5 (locus collapsing) run with distance linking only: 2,184 signals
+  -> 578 loci. See D016 for what that number does and does not mean. Stopped here for
+  owner review.
