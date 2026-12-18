@@ -163,3 +163,25 @@ def test_bgzip_style_multi_member_gzip_is_read_whole():
     part1, part2 = b"line1\nline2\n", b"line3\n"
     blob = gzip.compress(part1) + gzip.compress(part2)
     assert gzip.GzipFile(fileobj=io.BytesIO(blob)).read() == part1 + part2
+
+
+def test_mirrored_insertion_and_deletion_are_kept_but_taken_out_of_joins():
+    from aga import sumstats
+
+    df = pl.DataFrame(
+        {
+            "chrom": ["1"] * 6,
+            "pos": [100, 100, 200, 200, 300, 400],
+            "effect_allele": ["AGATG", "A", "T", "T", "C", None],
+            "other_allele": ["A", "AGATG", "C", "C", "G", None],
+            "allele_status": ["ok", "ok", "ok", "ok", "ok", "placeholder"],
+        }
+    )
+    out = sumstats.mark_mirror_pairs(df)
+    assert out["allele_status"].to_list() == [
+        "mirror_pair", "mirror_pair",  # insertion and matching deletion: both real
+        "ok", "ok",  # the same variant twice in one orientation: still a duplicate
+        "ok", "placeholder",
+    ]  # fmt: skip
+    dups = sumstats.duplicate_keys(out)
+    assert dups["pos"].to_list() == [200, 200]  # only the true duplicate is rejected

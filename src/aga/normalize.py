@@ -214,7 +214,8 @@ def _normalize_panukb(coding: int):
             if chrom in written:
                 raise NormalizationError(f"{label}: chromosome {chrom} appears in two runs of rows")
             parts = pending.pop(chrom)
-            df = pl.concat(parts).sort("pos", "source_variant_id")
+            df = sumstats.mark_mirror_pairs(pl.concat(parts).sort("pos", "source_variant_id"))
+            stats.mirror_pair_rows += int((df["allele_status"] == "mirror_pair").sum())
             if dict(df.schema) != schema:
                 raise NormalizationError(f"{label}: unexpected output schema")
             sumstats.validate(df.select(list(sumstats.SCHEMA)), context=f"{label} chrom {chrom}")
@@ -265,6 +266,7 @@ def _normalize_panukb(coding: int):
         report = {
             "rows_in_file": stats.rows,
             "rows_without_eur_result": stats.rows_without_eur_result,
+            "mirror_indel_pair_rows_excluded_from_joins": stats.mirror_pair_rows,
             "rows_low_confidence": stats.rows_low_confidence,
             "rows_written": agg["rows"],
             "chrom_x_rows_written": agg["x_rows"],

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import time
 from typing import BinaryIO
 
 import boto3
@@ -73,17 +74,67 @@ def s3_client():
     return boto3.client("s3")
 
 
+class ResumingS3Body:
+    """An S3 object's bytes as one stream that survives dropped connections.
+
+    A long read breaks whenever the network blips or the laptop sleeps. Instead of
+    failing a 30-minute job, the stream is reopened at the byte it had reached (an
+    S3 Range request on the same object version). This cannot hide corruption: the
+    caller hashes every byte and compares with the manifest at the end.
+    """
+
+    MAX_REOPENS_WITHOUT_PROGRESS = 20
+
+    def __init__(self, client, bucket: str, key: str, version_id: str, size: int):
+        self._client, self._bucket, self._key, self._version = client, bucket, key, version_id
+        self._size = size
+        self._offset = 0
+        self._body = None
+        self.reopens = 0
+
+    def _open(self):
+        kwargs = {"Bucket": self._bucket, "Key": self._key, "VersionId": self._version}
+        if self._offset:
+            kwargs["Range"] = f"bytes={self._offset}-"
+        obj = self._client.get_object(**kwargs)
+        if obj["ContentLength"] != self._size - self._offset:
+            raise ChecksumMismatch(
+                f"{self._key}: S3 offers {obj['ContentLength']} bytes from offset "
+                f"{self._offset}, manifest size is {self._size}"
+            )
+        return obj["Body"]
+
+    def read(self, n: int) -> bytes:
+        if self._offset >= self._size:
+            return b""
+        failures = 0
+        while True:
+            try:
+                if self._body is None:
+                    self._body = self._open()
+                chunk = self._body.read(n)
+                if not chunk:
+                    raise ConnectionError("stream ended before the object's full size")
+                self._offset += len(chunk)
+                return chunk
+            except ChecksumMismatch:
+                raise
+            except Exception:  # noqa: BLE001 - botocore/urllib3 raise several unrelated types
+                failures += 1
+                self._body = None
+                self.reopens += 1
+                if failures >= self.MAX_REOPENS_WITHOUT_PROGRESS:
+                    raise
+                time.sleep(min(60, 2**failures))
+
+
 def open_raw(entry: LockEntry, *, client=None) -> HashingReader:
     """Open a raw file for streaming. The caller must read it to the end."""
     client = client or s3_client()
-    obj = client.get_object(
-        Bucket=config.raw_bucket(), Key=entry.s3_key, VersionId=entry.s3_version_id
+    body = ResumingS3Body(
+        client, config.raw_bucket(), entry.s3_key, entry.s3_version_id, entry.size
     )
-    if obj["ContentLength"] != entry.size:
-        raise ChecksumMismatch(
-            f"{entry.key}: S3 size {obj['ContentLength']} != manifest {entry.size}"
-        )
-    return HashingReader(obj["Body"], expected_sha256=entry.sha256, label=entry.key)
+    return HashingReader(body, expected_sha256=entry.sha256, label=entry.key)
 
 
 def read_raw_bytes(entry: LockEntry, *, client=None) -> bytes:

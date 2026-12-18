@@ -28,12 +28,12 @@ SCHEMA: dict[str, pl.DataType] = {
     "pos_source": pl.Int64,  # position in the source build, for audit
     "source_build": pl.String,
     "strand_flipped": pl.Boolean,  # alleles were reverse-complemented during liftover
-    "allele_status": pl.String,  # "ok" | "placeholder"
+    "allele_status": pl.String,  # "ok" | "placeholder" | "mirror_pair"
     "effect_scale": pl.String,  # e.g. "score_1_4", "male_0_2_dosage:score_1_4", "logit"
     "source_variant_id": pl.String,
 }
 
-ALLELE_STATUSES = ("ok", "placeholder")
+ALLELE_STATUSES = ("ok", "placeholder", "mirror_pair")
 KEY = ["chrom", "pos", "effect_allele", "other_allele"]
 
 
@@ -97,3 +97,35 @@ def duplicate_keys(df: pl.DataFrame) -> pl.DataFrame:
     )
     dup = keyed.filter(pl.struct("chrom", "pos", "_a", "_b").is_duplicated())
     return dup.drop("_a", "_b").sort("chrom", "pos")
+
+
+def mark_mirror_pairs(df: pl.DataFrame) -> pl.DataFrame:
+    """Set ``allele_status = "mirror_pair"`` on two real variants that mirror each other.
+
+    A source that records reference and alternate alleles can hold, at one position,
+    both an insertion (A -> AGATG) and the matching deletion (AGATG -> A). They are
+    different variants with different frequencies, but their allele pair is the same
+    set. A dataset that only gives "allele 1 / allele 2" (Yap) cannot say which of the
+    two it means, so matching either by position and alleles would be a guess. Marking
+    them takes both out of cross-dataset joins (which use ``allele_status == "ok"``)
+    while keeping the rows.
+
+    Only exact mirrors are marked: two rows, one in each orientation. The same
+    orientation twice is a true duplicate and is left for ``duplicate_keys`` to reject.
+    """
+    a, b = pl.col("effect_allele"), pl.col("other_allele")
+    keyed = df.with_columns(
+        pl.min_horizontal(a, b).alias("_a"), pl.max_horizontal(a, b).alias("_b")
+    )
+    key = ["chrom", "pos", "_a", "_b"]
+    mirror = (
+        (pl.col("allele_status") == "ok")
+        & (pl.len().over(key) == 2)
+        & (a.n_unique().over(key) == 2)
+    )
+    return keyed.with_columns(
+        pl.when(mirror)
+        .then(pl.lit("mirror_pair"))
+        .otherwise("allele_status")
+        .alias("allele_status")
+    ).drop("_a", "_b")

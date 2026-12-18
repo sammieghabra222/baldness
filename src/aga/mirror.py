@@ -18,7 +18,7 @@ from aga import config
 from aga.storage import s3_client
 
 PREFIX = "derived/"
-MIRRORED = (config.NORMALIZED_DIR, config.LOCI_DIR)
+MIRRORED = (config.NORMALIZED_DIR, config.LOCI_DIR, config.DATA_DIR / "consistency")
 
 
 class MirrorError(RuntimeError):

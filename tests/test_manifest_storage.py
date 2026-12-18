@@ -126,3 +126,56 @@ def test_hashing_reader_refuses_to_vouch_for_a_partial_read():
     reader.read(10)
     with pytest.raises(ChecksumMismatch, match="not fully read"):
         reader.verify()
+
+
+class DroppingS3:
+    """Serves an object in Range requests and breaks each connection after `per_conn` bytes."""
+
+    def __init__(self, data: bytes, per_conn: int, short_by: int = 0):
+        self.data, self.per_conn, self.short_by = data, per_conn, short_by
+        self.ranges: list[int] = []
+
+    def get_object(self, Bucket, Key, VersionId, Range=None):
+        start = int(Range.removeprefix("bytes=").rstrip("-")) if Range else 0
+        self.ranges.append(start)
+        served = io.BytesIO(self.data[start : start + self.per_conn])
+
+        class Body:
+            def read(self, n):
+                chunk = served.read(n)
+                if not chunk:
+                    raise TimeoutError("read timed out")
+                return chunk
+
+        return {"ContentLength": len(self.data) - start - self.short_by, "Body": Body()}
+
+
+def test_s3_read_resumes_where_the_connection_dropped(monkeypatch):
+    from aga import storage
+
+    monkeypatch.setattr(storage.time, "sleep", lambda s: None)
+    data = bytes(range(256)) * 40
+    s3 = DroppingS3(data, per_conn=3000)
+    body = storage.ResumingS3Body(s3, "b", "k", "v", len(data))
+    reader = HashingReader(body, expected_sha256=hashlib.sha256(data).hexdigest(), label="k")
+    assert io.BufferedReader(reader, buffer_size=1024).read() == data
+    reader.verify()
+    assert s3.ranges == [0, 3000, 6000, 9000]  # each reopen asks only for what is missing
+    assert body.reopens == 3
+
+
+def test_s3_read_gives_up_if_no_bytes_ever_arrive(monkeypatch):
+    from aga import storage
+
+    monkeypatch.setattr(storage.time, "sleep", lambda s: None)
+    body = storage.ResumingS3Body(DroppingS3(b"abc", per_conn=0), "b", "k", "v", 3)
+    with pytest.raises(TimeoutError):
+        body.read(10)
+
+
+def test_s3_object_of_the_wrong_size_is_refused(monkeypatch):
+    from aga import storage
+
+    body = storage.ResumingS3Body(DroppingS3(b"abcdef", 10, short_by=1), "b", "k", "v", 6)
+    with pytest.raises(ChecksumMismatch, match="manifest size"):
+        body.read(10)

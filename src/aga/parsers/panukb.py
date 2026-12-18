@@ -101,6 +101,7 @@ class PanUkbStats:
         self.rows_low_confidence = 0
         self.lift_status: dict[str, int] = {}
         self.strand_flipped = 0
+        self.mirror_pair_rows = 0
         self.rows_by_chrom: dict[str, int] = {}
 
     def add(self, target: dict, items: dict) -> None:
