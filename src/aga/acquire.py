@@ -44,6 +44,8 @@ RETRIES = 5
 #: Consecutive attempts with zero progress before giving up on a file. Generous because
 #: a sleeping laptop looks like a stalled server.
 MAX_STALLS = 40
+#: Piece size for streaming into S3. One piece per connection is held in memory.
+PART_SIZE = 32 * 1024 * 1024
 USER_AGENT = "aga-pipeline/0.1"
 
 
@@ -84,44 +86,32 @@ def _check_expected(source: Source, size: int, md5: str) -> None:
         raise AcquisitionError(f"{source.id}: md5 {md5} != expected {source.expected_md5}")
 
 
-def _download_resumable(url: str, dest: Path, http: httpx.Client, log) -> None:
-    """Download to a local scratch file, resuming after every dropped connection.
-
-    The EBI mirror routinely drops or stalls connections partway through a file, and the
-    laptop may sleep mid-transfer. Restarting from zero each time may never finish, so
-    each retry asks only for the bytes still missing (an HTTP Range request).
-
-    A partial file is only ever continued if the server still reports the same ETag and
-    size it had when the partial was started (kept in a ``.meta`` sidecar); otherwise it
-    is discarded. The finished file is hashed by the caller, and compared with the
-    publisher's checksum where one exists.
-    """
-    meta_path = dest.with_name(dest.name + ".meta")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    head = None
+def _head(url: str, http: httpx.Client, log) -> dict:
+    """Size and ETag of the remote file: its identity for resuming."""
     for attempt in range(1, MAX_STALLS + 1):
         try:
             head = http.head(url).raise_for_status()
-            break
+            return {"etag": head.headers.get("etag"), "size": int(head.headers["content-length"])}
         except httpx.HTTPError as exc:
             log(f"retry  HEAD {_short(url)}: {exc!r}", flush=True)
             time.sleep(min(60, 2**attempt))
-    if head is None:
-        raise AcquisitionError(f"{url}: HEAD failed {MAX_STALLS} times")
-    total = int(head.headers["content-length"])
-    identity = {"etag": head.headers.get("etag"), "size": total}
-    if not (dest.exists() and meta_path.exists() and json.loads(meta_path.read_text()) == identity):
-        dest.unlink(missing_ok=True)
-        meta_path.write_text(json.dumps(identity))
-    stalls = 0
-    while True:
-        have = dest.stat().st_size if dest.exists() else 0
-        if have == total:
-            break
-        if have > total:
-            raise AcquisitionError(f"{url}: scratch file larger than the source")
+    raise AcquisitionError(f"{url}: HEAD failed {MAX_STALLS} times")
+
+
+def _fetch_range(url: str, start: int, end: int, identity: dict, http: httpx.Client, log) -> bytes:
+    """Bytes ``start..end`` (inclusive) of the remote file, held in memory only.
+
+    The EBI mirror drops connections constantly and the laptop may sleep, so a broken
+    request is continued from the byte it reached (an HTTP Range request), never
+    restarted. Gives up only after MAX_STALLS attempts in a row with no new bytes.
+    """
+    buf = bytearray()
+    want, total, stalls = end - start + 1, identity["size"], 0
+    while len(buf) < want:
+        at = start + len(buf)
+        before = len(buf)
         try:
-            headers = {"Range": f"bytes={have}-"}
+            headers = {"Range": f"bytes={at}-{end}"}
             if identity["etag"]:
                 headers["If-Range"] = identity["etag"]
             with http.stream("GET", url, headers=headers) as response:
@@ -130,22 +120,132 @@ def _download_resumable(url: str, dest: Path, http: httpx.Client, log) -> None:
                     raise AcquisitionError(f"no partial content (HTTP {response.status_code})")
                 if response.headers.get("content-encoding", "identity") != "identity":
                     raise AcquisitionError("server applied a content encoding; sizes unreliable")
-                span = response.headers["content-range"]  # "bytes have-last/total"
-                if not span.startswith(f"bytes {have}-") or int(span.rsplit("/", 1)[1]) != total:
+                span = response.headers["content-range"]  # "bytes at-end/total"
+                if not span.startswith(f"bytes {at}-") or int(span.rsplit("/", 1)[1]) != total:
                     raise AcquisitionError(f"unexpected Content-Range {span!r}")
-                with dest.open("ab") as out:
-                    for chunk in response.iter_raw(chunk_size=1 << 20):
-                        out.write(chunk)
+                for chunk in response.iter_raw(chunk_size=1 << 20):
+                    buf += chunk
         except (httpx.HTTPError, AcquisitionError) as exc:
-            progressed = (dest.stat().st_size if dest.exists() else 0) > have
-            stalls = 0 if progressed else stalls + 1
+            stalls = 0 if len(buf) > before else stalls + 1
             if stalls >= MAX_STALLS:
                 log(f"FAILED {_short(url)}: {exc!r}", flush=True)
                 raise AcquisitionError(
                     f"{url}: no progress in {MAX_STALLS} attempts: {exc}"
                 ) from exc
-            log(f"retry  {_short(url)} at {have:,}: {exc!r}", flush=True)
+            log(f"retry  {_short(url)} at {at:,}: {exc!r}", flush=True)
             time.sleep(min(60, 2 ** min(stalls + 1, 6)))
+    if len(buf) != want:
+        raise AcquisitionError(f"{url}: got {len(buf)} bytes for a {want}-byte range")
+    return bytes(buf)
+
+
+def _s3_retry(what: str, call, log):
+    """Run an S3 call, retrying: a laptop that sleeps mid-call must not lose the transfer."""
+    for attempt in range(1, MAX_STALLS + 1):
+        try:
+            return call()
+        except Exception as exc:  # noqa: BLE001 - boto raises several unrelated types
+            log(f"retry  {what}: {exc!r}", flush=True)
+            time.sleep(min(60, 2**attempt))
+    raise AcquisitionError(f"{what} failed {MAX_STALLS} times")
+
+
+def _stream_to_s3(url: str, bucket: str, key: str, state_path: Path, http, s3, log) -> None:
+    """Copy a remote file into S3 without writing its bytes to this computer.
+
+    The file moves in PART_SIZE pieces: fetch one piece into memory, hand it to S3 as
+    one part of a multipart upload, drop it. The parts S3 already holds are the record
+    of progress, so an interrupted run continues where it stopped. The only thing kept
+    locally is a few lines of bookkeeping (``state_path``): the upload id and the
+    remote file's ETag and size, so a changed source file is never spliced onto an old
+    partial upload.
+    """
+    identity = _head(url, http, log)
+    total = identity["size"]
+    state = json.loads(state_path.read_text()) if state_path.exists() else None
+    if state and state["identity"] != identity:  # the source file changed: start over
+        if not state.get("completed"):
+            stale = state["upload_id"]
+            _s3_retry(
+                f"abort stale upload {key}",
+                lambda: s3.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=stale),
+                log,
+            )
+        state = None
+    if state and state.get("completed"):
+        return  # uploaded on an earlier run; the caller still has to hash it
+    if state is None:
+        created = _s3_retry(
+            f"start upload {key}",
+            lambda: s3.create_multipart_upload(
+                Bucket=bucket, Key=key, ServerSideEncryption="AES256"
+            ),
+            log,
+        )
+        state = {"identity": identity, "upload_id": created["UploadId"], "part_size": PART_SIZE}
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps(state))
+    upload_id, part_size = state["upload_id"], state["part_size"]
+    n_parts = max(1, -(-total // part_size))
+
+    def expected_len(number: int) -> int:
+        return min(part_size, total - (number - 1) * part_size)
+
+    def list_parts() -> dict[int, dict]:
+        found, marker = {}, 0
+        while True:
+            page = s3.list_parts(
+                Bucket=bucket, Key=key, UploadId=upload_id, PartNumberMarker=marker
+            )
+            for part in page.get("Parts", []):
+                found[part["PartNumber"]] = part
+            if not page.get("IsTruncated"):
+                return found
+            marker = page["NextPartNumberMarker"]
+
+    have = _s3_retry(f"list parts {key}", list_parts, log)
+    for number in range(1, n_parts + 1):
+        if number in have and have[number]["Size"] == expected_len(number):
+            continue
+        start = (number - 1) * part_size
+        body = _fetch_range(url, start, start + expected_len(number) - 1, identity, http, log)
+        _s3_retry(
+            f"upload part {number} of {key}",
+            lambda body=body, number=number: s3.upload_part(
+                Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=number, Body=body
+            ),
+            log,
+        )
+    have = _s3_retry(f"list parts {key}", list_parts, log)
+    if (
+        sorted(have) != list(range(1, n_parts + 1))
+        or sum(p["Size"] for p in have.values()) != total
+    ):
+        raise AcquisitionError(f"{key}: parts in S3 do not add up to the {total}-byte source")
+    parts = [{"PartNumber": n, "ETag": have[n]["ETag"]} for n in sorted(have)]
+    _s3_retry(
+        f"complete upload {key}",
+        lambda: s3.complete_multipart_upload(
+            Bucket=bucket, Key=key, UploadId=upload_id, MultipartUpload={"Parts": parts}
+        ),
+        log,
+    )
+    state_path.write_text(json.dumps({**state, "completed": True}))
+
+
+def _hash_in_s3(bucket: str, key: str, label: str, s3, log) -> HashingReader:
+    """Read the object back from S3 once to compute its checksums.
+
+    This hashes what S3 actually holds, which is the thing the pipeline will read.
+    """
+
+    def read() -> HashingReader:
+        reader = HashingReader(s3.get_object(Bucket=bucket, Key=key)["Body"], label=label)
+        while reader.read(1 << 22):
+            pass
+        return reader
+
+    return _s3_retry(f"hash {key}", read, log)
 
 
 def _short(url: str) -> str:
@@ -156,32 +256,12 @@ def _fetch_http(
     source: Source, url: str, filename: str, http: httpx.Client, s3, log=print
 ) -> LockEntry:
     bucket, key = config.raw_bucket(), _s3_key(source, filename)
-    scratch = config.DATA_DIR / "tmp_download" / source.id / filename
-    try:
-        _download_resumable(url, scratch, http, log)
-        with scratch.open("rb") as fh:
-            reader = HashingReader(fh, label=url)
-            while reader.read(1 << 22):
-                pass
-        _check_expected(source, reader.bytes_read, reader.md5)
-        _upload_with_retry(s3, scratch, bucket, key, log)
-    except AcquisitionError:
-        raise  # keep the scratch file and its .meta: the next run resumes from them
-    scratch.unlink()  # raw bytes do not stay on the laptop once they are in S3
-    scratch.with_name(scratch.name + ".meta").unlink(missing_ok=True)
+    state_path = config.DATA_DIR / "tmp_download" / source.id / (filename + ".upload.json")
+    _stream_to_s3(url, bucket, key, state_path, http, s3, log)
+    reader = _hash_in_s3(bucket, key, url, s3, log)
+    _check_expected(source, reader.bytes_read, reader.md5)
+    state_path.unlink(missing_ok=True)
     return _entry(source, filename, url, reader.bytes_read, reader.sha256, reader.md5, key, s3)
-
-
-def _upload_with_retry(s3, scratch: Path, bucket: str, key: str, log) -> None:
-    """Upload to S3, retrying: a laptop that sleeps mid-upload must not lose the download."""
-    for attempt in range(1, MAX_STALLS + 1):
-        try:
-            s3.upload_file(str(scratch), bucket, key)
-            return
-        except Exception as exc:  # noqa: BLE001 - boto raises several unrelated types
-            log(f"retry  upload {key}: {exc!r}", flush=True)
-            time.sleep(min(60, 2**attempt))
-    raise AcquisitionError(f"upload of {key} failed {MAX_STALLS} times")
 
 
 def _fetch_s3(source: Source, s3) -> LockEntry:
