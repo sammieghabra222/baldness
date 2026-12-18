@@ -1,0 +1,169 @@
+# Declared raw data sources. `aga acquire` fetches each into the raw S3 bucket and
+# records what it got in manifest.lock.json. Identifiers here were verified against the
+# live source on 2026-12-17 (docs/identifier-verification.md).
+#
+# kind = "http"      one file fetched over HTTPS
+# kind = "http_dir"  every *.parquet file in an HTTPS directory listing
+# kind = "s3"        server-side copy from a public S3 bucket
+#
+# expected_size / expected_md5 are publisher-stated values; a mismatch aborts.
+
+# --- GWAS summary statistics -------------------------------------------------------
+
+[[source]]
+id = "yap2018_sumstats"
+kind = "http"
+url = "https://ftp.ebi.ac.uk/pub/databases/gwas/summary_statistics/GCST007001-GCST008000/GCST007020/mpb_bolt_lmm_aut_x.tab.zip"
+version = "GCST007020 (deposited 2019-03-13)"
+license = "EBI Terms of Use (no explicit commercial grant; see decisions D003)"
+build = "GRCh37"
+expected_size = 581644360
+note = "No publisher checksum. Zip member CRC32 e9ff7f63 is asserted at normalization."
+
+[[source]]
+id = "yap2018_readme"
+kind = "http"
+url = "https://ftp.ebi.ac.uk/pub/databases/gwas/summary_statistics/GCST007001-GCST008000/GCST007020/MPB_GWAS_summary_statistics_README.pdf"
+version = "GCST007020 (dated 2018-12-10)"
+license = "EBI Terms of Use"
+expected_size = 34959
+expected_md5 = "352dd80349e14cacab1812fb5c15e00f"
+
+[[source]]
+id = "panukb_phenotype_manifest"
+kind = "s3"
+url = "s3://pan-ukb-us-east-1/sumstats_release/phenotype_manifest.tsv.bgz"
+version = "Pan-UKB sumstats release (manifest as of access date)"
+license = "CC BY 4.0"
+
+[[source]]
+id = "panukb_2395_1"
+kind = "s3"
+url = "s3://pan-ukb-us-east-1/sumstats_flat_files/categorical-2395-both_sexes-1.tsv.bgz"
+version = "Pan-UKB sumstats release, field 2395 coding 1"
+license = "CC BY 4.0"
+build = "GRCh37"
+expected_size = 2368883857
+expected_md5 = "1ed94d85cd6f089eb8d4539f0179cac7"
+
+[[source]]
+id = "panukb_2395_2"
+kind = "s3"
+url = "s3://pan-ukb-us-east-1/sumstats_flat_files/categorical-2395-both_sexes-2.tsv.bgz"
+version = "Pan-UKB sumstats release, field 2395 coding 2"
+license = "CC BY 4.0"
+build = "GRCh37"
+expected_size = 2362499488
+expected_md5 = "8230bb202ae5e655573036afdd3b0444"
+
+[[source]]
+id = "panukb_2395_3"
+kind = "s3"
+url = "s3://pan-ukb-us-east-1/sumstats_flat_files/categorical-2395-both_sexes-3.tsv.bgz"
+version = "Pan-UKB sumstats release, field 2395 coding 3"
+license = "CC BY 4.0"
+build = "GRCh37"
+expected_size = 2367780898
+expected_md5 = "059a52ebc7350c6f542869e946a40aad"
+
+[[source]]
+id = "panukb_2395_4"
+kind = "s3"
+url = "s3://pan-ukb-us-east-1/sumstats_flat_files/categorical-2395-both_sexes-4.tsv.bgz"
+version = "Pan-UKB sumstats release, field 2395 coding 4"
+license = "CC BY 4.0"
+build = "GRCh37"
+expected_size = 1847829729
+expected_md5 = "970591239d4c8d540ef671cd12c6e0bc"
+
+[[source]]
+id = "jiang2021_pattern1_raw"
+kind = "http"
+url = "https://ftp.ebi.ac.uk/pub/databases/gwas/summary_statistics/GCST90043001-GCST90044000/GCST90043616/GCST90043616_buildGRCh37.tsv.gz"
+version = "GCST90043616"
+license = "CC0 1.0"
+build = "GRCh37"
+expected_size = 453896369
+expected_md5 = "8be1677a484a4e31cb208b81b3797b82"
+note = "Fetched to assert its chromosome set (claimed autosomes only)."
+
+[[source]]
+id = "jiang2021_pattern4_raw"
+kind = "http"
+url = "https://ftp.ebi.ac.uk/pub/databases/gwas/summary_statistics/GCST90043001-GCST90044000/GCST90043619/GCST90043619_buildGRCh37.tsv.gz"
+version = "GCST90043619"
+license = "CC0 1.0"
+build = "GRCh37"
+expected_size = 453048798
+expected_md5 = "13d89d05bce636bf1933f58e35c0d1e2"
+note = "Fetched to assert its chromosome set (claimed autosomes only)."
+
+# --- Open Targets Platform 26.12 ---------------------------------------------------
+
+[[source]]
+id = "opentargets_study"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/study/"
+version = "Open Targets Platform 26.12"
+license = "CC0 1.0"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_credible_set"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/credible_set/"
+version = "Open Targets Platform 26.12"
+license = "CC0 1.0"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_credible_set_variant"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/credible_set_variant/"
+version = "Open Targets Platform 26.12"
+license = "CC0 1.0"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_l2g_prediction"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/l2g_prediction/"
+version = "Open Targets Platform 26.12"
+license = "CC0 1.0"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_target"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/target/"
+version = "Open Targets Platform 26.12 (Ensembl 116)"
+license = "CC0 1.0"
+build = "GRCh38"
+
+[[source]]
+id = "opentargets_disease"
+kind = "http_dir"
+url = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/disease/"
+version = "Open Targets Platform 26.12"
+license = "CC0 1.0"
+
+# --- Reference data ----------------------------------------------------------------
+
+[[source]]
+id = "ensembl_chain_37_to_38"
+kind = "http"
+url = "https://ftp.ensembl.org/pub/assembly_mapping/homo_sapiens/GRCh37_to_GRCh38.chain.gz"
+version = "Ensembl assembly mapping GRCh37 to GRCh38 (as of access date)"
+license = "Ensembl: no restrictions on use"
+
+[[source]]
+id = "hgnc_complete_set"
+kind = "http"
+url = "https://storage.googleapis.com/public-download-files/hgnc/tsv/tsv/hgnc_complete_set.txt"
+version = "HGNC rolling file (pinned by access date and checksum)"
+license = "CC0 1.0"
+
+# --- Deferred until the scoring stage (not needed for steps 3-5) --------------------
+# Open Targets colocalisation (~11 GB), target tractability, evidence tables,
+# clinical tables; ChEMBL 37; eQTL Catalogue r8 skin; GEO GSE212447; Ober-Reynolds
+# source data; Henne 2023 and Backman 2021 exome tables.
