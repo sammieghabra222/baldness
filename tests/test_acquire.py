@@ -63,7 +63,7 @@ def test_download_resumes_from_where_each_connection_broke(tmp_path):
     assert hashlib.sha256(dest.read_bytes()).digest() == hashlib.sha256(PAYLOAD).digest()
     assert server.ranges == [0, 30_000, 60_000, 90_000]  # never restarted from zero
     assert sum(m.startswith("retry") for m in messages) == 2
-    assert not (tmp_path / "f.meta").exists()
+    assert (tmp_path / "f.meta").exists()  # kept until the upload succeeds
 
 
 def test_partial_file_is_continued_by_a_later_run(tmp_path):
@@ -116,3 +116,25 @@ def test_listing_keeps_only_parquet_files():
     ) as http:
         with pytest.raises(AcquisitionError, match="no parquet"):
             acquire.list_http_dir(URL, http)
+
+
+def test_finished_download_is_not_fetched_again_if_the_upload_failed(tmp_path):
+    dest = tmp_path / "f"
+    download(FlakyServer(), dest)
+    server = FlakyServer()
+    download(server, dest)  # the next run, after a failed upload
+    assert server.gets == 0 and dest.read_bytes() == PAYLOAD
+
+
+def test_upload_is_retried(tmp_path):
+    class S3:
+        calls = 0
+
+        def upload_file(self, *a):
+            self.calls += 1
+            if self.calls < 3:
+                raise ConnectionError("asleep")
+
+    s3 = S3()
+    acquire._upload_with_retry(s3, tmp_path / "f", "b", "k", lambda *a, **k: None)
+    assert s3.calls == 3

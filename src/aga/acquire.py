@@ -146,7 +146,6 @@ def _download_resumable(url: str, dest: Path, http: httpx.Client, log) -> None:
                 ) from exc
             log(f"retry  {_short(url)} at {have:,}: {exc!r}", flush=True)
             time.sleep(min(60, 2 ** min(stalls + 1, 6)))
-    meta_path.unlink(missing_ok=True)
 
 
 def _short(url: str) -> str:
@@ -165,11 +164,24 @@ def _fetch_http(
             while reader.read(1 << 22):
                 pass
         _check_expected(source, reader.bytes_read, reader.md5)
-        s3.upload_file(str(scratch), bucket, key)
+        _upload_with_retry(s3, scratch, bucket, key, log)
     except AcquisitionError:
-        raise  # keep the partial file: the next run resumes it
+        raise  # keep the scratch file and its .meta: the next run resumes from them
     scratch.unlink()  # raw bytes do not stay on the laptop once they are in S3
+    scratch.with_name(scratch.name + ".meta").unlink(missing_ok=True)
     return _entry(source, filename, url, reader.bytes_read, reader.sha256, reader.md5, key, s3)
+
+
+def _upload_with_retry(s3, scratch: Path, bucket: str, key: str, log) -> None:
+    """Upload to S3, retrying: a laptop that sleeps mid-upload must not lose the download."""
+    for attempt in range(1, MAX_STALLS + 1):
+        try:
+            s3.upload_file(str(scratch), bucket, key)
+            return
+        except Exception as exc:  # noqa: BLE001 - boto raises several unrelated types
+            log(f"retry  upload {key}: {exc!r}", flush=True)
+            time.sleep(min(60, 2**attempt))
+    raise AcquisitionError(f"upload of {key} failed {MAX_STALLS} times")
 
 
 def _fetch_s3(source: Source, s3) -> LockEntry:
